@@ -31,6 +31,15 @@ export interface BoostPad extends Pose {
   halfWidth: number;
 }
 
+/**
+ * Porte à franchir : un plan en travers de la piste, à la distance `s` sur la ligne
+ * centrale. On la franchit en allant vers l'avant et en restant dans `halfWidth`.
+ */
+export interface Gate extends Pose {
+  s: number;
+  halfWidth: number;
+}
+
 export type Shape =
   | { type: "box"; hx: number; hy: number; hz: number }
   | { type: "cylinder"; radius: number; halfHeight: number }
@@ -51,6 +60,10 @@ export interface Track {
   walls: WallPiece[];
   boostPads: BoostPad[];
   obstacles: Obstacle[];
+  /** Ligne de départ et d'arrivée : le tour commence et finit ici. */
+  finishLine: Gate;
+  /** Checkpoints à franchir dans l'ordre avant de pouvoir boucler le tour. */
+  checkpoints: Gate[];
   spawn: Pose;
   poseAt(s: number, lateral?: number): Pose;
 }
@@ -115,7 +128,7 @@ function sampleCenterline(segments: Segment[]): Sample[] {
 
 export function buildTrack(
   segments: Segment[],
-  opts: { width: number; wallHeight: number; wallThickness: number },
+  opts: { width: number; wallHeight: number; wallThickness: number; checkpointCount?: number },
 ): Track {
   const samples = sampleCenterline(segments);
   const first = samples[0];
@@ -171,6 +184,16 @@ export function buildTrack(
     }
   }
 
+  // Portes : l'arrivée sur la ligne de départ (s = 0), les checkpoints répartis également.
+  const gateHalfWidth = opts.width / 2;
+  const checkpointCount = opts.checkpointCount ?? 3;
+  const finishLine: Gate = { ...poseAt(0), s: 0, halfWidth: gateHalfWidth };
+  const checkpoints: Gate[] = [];
+  for (let i = 1; i <= checkpointCount; i++) {
+    const s = (length * i) / (checkpointCount + 1);
+    checkpoints.push({ ...poseAt(s), s, halfWidth: gateHalfWidth });
+  }
+
   return {
     ...opts,
     length,
@@ -178,7 +201,10 @@ export function buildTrack(
     walls,
     boostPads: [],
     obstacles: [],
-    spawn: poseAt(6),
+    finishLine,
+    checkpoints,
+    // La voiture démarre sur la ligne, départ arrêté.
+    spawn: poseAt(0),
     poseAt,
   };
 }
