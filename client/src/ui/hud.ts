@@ -96,7 +96,7 @@ export class Hud {
     this.gear = el("span", "hud-gear", speed);
 
     this.keys = el("div", "pill hud-keys", root);
-    this.keys.textContent = "R recommencer · G fantôme · P pseudo · T réglages";
+    this.keys.textContent = "R recommencer · G fantôme · P pseudo · M son · T réglages";
   }
 
   /** Écrit un texte seulement s'il a changé : le HUD est mis à jour à chaque image. */
