@@ -1,6 +1,7 @@
 import RAPIER from "@dimforge/rapier3d-compat";
 import type { Obstacle, Track } from "./track";
 import { tuning as T } from "./tuning";
+import { CHASSIS_HALF, CHASSIS_MASS, CHASSIS_REST_HEIGHT, WHEELS } from "./car-model";
 
 /**
  * Physique du jeu, volontairement indépendante du rendu (aucun import DOM / Three.js).
@@ -19,14 +20,9 @@ export interface CarInput {
 
 export const NO_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0 };
 
-// Dimensions du châssis (demi-tailles, en mètres)
-export const CHASSIS_HALF = { x: 0.9, y: 0.3, z: 2.0 };
-export const WHEEL_RADIUS = 0.4;
+// La géométrie (châssis, position et rayon des roues) vient du modèle 3D : voir car-model.ts.
 // Les valeurs de conduite (moteur, direction, drift, suspension…) sont dans tuning.ts.
 const SUSPENSION_REST = 0.35;
-const WHEEL_X = 0.85;
-const WHEEL_Z = 1.3;
-const WHEEL_Y = -0.1;
 
 
 
@@ -116,7 +112,7 @@ export async function createPhysics(track: Track): Promise<Physics> {
   }
 
   // Châssis
-  const spawn = { x: track.spawn.x, y: 1.5, z: track.spawn.z };
+  const spawn = { x: track.spawn.x, y: CHASSIS_REST_HEIGHT + 0.25, z: track.spawn.z };
   const spawnRot = yawQuat(track.spawn.yaw);
   const chassis = world.createRigidBody(
     RAPIER.RigidBodyDesc.dynamic()
@@ -128,7 +124,7 @@ export async function createPhysics(track: Track): Promise<Physics> {
   );
   world.createCollider(
     RAPIER.ColliderDesc.cuboid(CHASSIS_HALF.x, CHASSIS_HALF.y, CHASSIS_HALF.z)
-      .setDensity(230) // ≈ 1000 kg
+      .setMass(CHASSIS_MASS)
       .setFriction(0.1),
     chassis,
   );
@@ -138,21 +134,17 @@ export async function createPhysics(track: Track): Promise<Physics> {
   vehicle.indexUpAxis = 1;
   vehicle.setIndexForwardAxis = 2;
 
-  const wheels = [
-    { x: WHEEL_X, z: WHEEL_Z }, // 0 avant gauche
-    { x: -WHEEL_X, z: WHEEL_Z }, // 1 avant droite
-    { x: WHEEL_X, z: -WHEEL_Z }, // 2 arrière gauche
-    { x: -WHEEL_X, z: -WHEEL_Z }, // 3 arrière droite
-  ];
-  wheels.forEach((w, i) => {
+  // Ordre des roues : 0 avant gauche, 1 avant droite, 2 arrière gauche, 3 arrière droite.
+  // Le point d'attache est au-dessus du centre de la roue, de la longueur de la suspension.
+  for (const w of WHEELS) {
     vehicle.addWheel(
-      { x: w.x, y: WHEEL_Y, z: w.z },
+      { x: w.x, y: w.yCenter + SUSPENSION_REST, z: w.z },
       { x: 0, y: -1, z: 0 },
       { x: -1, y: 0, z: 0 },
       SUSPENSION_REST,
-      WHEEL_RADIUS,
+      w.radius,
     );
-  });
+  }
 
   // État de conduite
   let steerState = 0;
@@ -243,7 +235,7 @@ export async function createPhysics(track: Track): Promise<Physics> {
     chassis.setLinearDamping(T.linearDamping);
     chassis.setAngularDamping(T.angularDamping);
     for (let i = 0; i < 4; i++) {
-      const rear = i >= 2;
+      const rear = !WHEELS[i].front;
       vehicle.setWheelSuspensionStiffness(i, T.suspStiffness);
       vehicle.setWheelSuspensionCompression(i, T.suspCompression);
       vehicle.setWheelSuspensionRelaxation(i, T.suspRelaxation);

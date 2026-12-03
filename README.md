@@ -40,6 +40,14 @@ cd client && npm install && npm run dev
 | Retry | R |
 | Panneau de réglages | T |
 
+## Modèle 3D de la voiture
+
+La voiture est le modèle **Low Poly F1** de *SainDeveloper*, récupéré sur [Fab](https://www.fab.com/listings/9f5e580d-e530-470e-8a16-f69dca2c19c6) (gratuit), converti du FBX vers glTF puis optimisé pour le web (textures WebP) : `client/public/models/lowpolyf1.glb`, 537 ko.
+
+`client/src/game/car-model.ts` contient les mesures relevées dans le fichier (centre et rayon de chaque roue, boîte de la coque). La physique **et** le rendu en dérivent, donc les roues affichées tombent exactement sur les roues simulées. Pour changer de modèle, il suffit de refaire ces mesures.
+
+Si le fichier est absent, le jeu reste jouable : des formes simples (caisse et cylindres) le remplacent.
+
 ## Régler la conduite
 
 Appuie sur **T** en jeu : chaque paramètre (moteur, direction, suspension, drift, boost) est un slider qui agit immédiatement. Les valeurs modifiées sont surlignées et sauvegardées dans le navigateur. « Copier les valeurs » exporte un JSON des changements, à reporter dans `client/src/game/tuning.ts` pour les figer comme nouveaux défauts.
@@ -58,7 +66,9 @@ client/src/game/tuning.ts    Paramètres de conduite réglables (valeurs par dé
 client/src/game/tuning-panel.ts  Panneau de réglages en direct (touche T)
 client/src/game/input.ts     Lecture du clavier
 client/scripts/drive-test.mts  Test de conduite sans navigateur
-client/src/game/car-view.ts  Voiture 3D pilotée par la physique
+client/src/game/car-model.ts Mesures du modèle 3D : géométrie partagée physique / rendu
+client/src/game/car-view.ts  Voiture 3D pilotée par la physique (modèle glTF, formes simples en secours)
+client/public/models/        Modèle 3D de la voiture
 client/src/main.ts           Scène Three.js, caméra, boucle de jeu
 server/src/index.ts          API Fastify (/health, /api/tracks)
 server/sql/init.sql          Schéma de la base

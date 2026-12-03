@@ -68,6 +68,8 @@ async function main() {
 
   const car = new CarView(physics);
   scene.add(car.group);
+  // Le modèle arrive en arrière-plan : le jeu est jouable avec les formes simples en attendant.
+  void car.loadModel();
 
   window.addEventListener("resize", () => {
     camera.aspect = window.innerWidth / window.innerHeight;
