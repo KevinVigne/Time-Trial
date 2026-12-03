@@ -73,9 +73,9 @@ export function formatTime(ms: number | null): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
 }
 
-/** Écart signé par rapport à une référence : `+1.234` ou `-0.512`. */
+/** Écart signé par rapport à une référence : `+1.234` ou `−0.512`. */
 export function formatDelta(ms: number): string {
-  const sign = ms >= 0 ? "+" : "-";
+  const sign = ms >= 0 ? "+" : "−"; // vrai signe moins (U+2212), de même largeur que le +
   return `${sign}${(Math.abs(ms) / 1000).toFixed(3)}`;
 }
 

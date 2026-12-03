@@ -60,10 +60,11 @@ shared/   Code du jeu commun au client et au serveur (aucune dépendance au navi
   src/testing/        Pilote automatique pour les tests
   scripts/drive-test.mts   Tests du code de jeu
 client/   Jeu (Three.js)
-  src/main.ts         Scène, caméra, boucle de jeu, HUD
+  src/main.ts         Boucle de jeu, caméra, branchement du HUD
   src/game/art.ts     Direction artistique : palette et lumière, source unique
   src/game/           Mise en scène (stage, sky, ground), voiture, circuit, fantôme, clavier, réglages
   src/online/         Appels à l'API, choix du pseudo
+  src/ui/             Thème de l'interface et HUD
   public/models/      Modèle 3D de la voiture
 server/   API (Fastify + PostgreSQL)
   src/app.ts          Routes
@@ -148,7 +149,11 @@ Un paysage naturel low-poly en fin d'après-midi : soleil rasant, ombres longues
 | Vibreurs, arrivée | rouge et crème ; damier et arche crème plus haute que les checkpoints |
 | Décor | herbes olive et dorées, béton crème, asphalte gris chaud |
 
-Toutes les valeurs sont dans `client/src/game/art.ts`, source unique de la palette et de la lumière ; la mise en scène est dans `stage.ts` (rendu, soleil, ambiance, brume), `sky.ts` (dôme en dégradé, halo, disque solaire) et `ground.ts` (prairie facettée). Rien de tout cela ne touche à la physique : l'empreinte des règles et le classement sont inchangés.
+Toutes les valeurs sont dans `client/src/game/art.ts`, source unique de la palette et de la lumière ; la mise en scène est dans `stage.ts` (rendu, soleil, ambiance, brume), `sky.ts` (dôme en dégradé, halo, disque solaire) et `landscape.ts` (vallée, bosquets, rochers, montagnes).
+
+**Paysage.** La piste passe au fond d'une vallée : le relief est plat sur 18 m autour de la piste puis monte en collines et en hauts plateaux. Les arbres vont par bosquets, jamais à moins de 22 m de la ligne centrale ; un groupe de rochers marque l'extérieur de chaque virage ; deux couronnes de montagnes se fondent dans la brume.
+
+**Interface.** Les jetons de la DA (encre, crème, jaune signal, turquoise et corail pour l'écart) sont dans `client/src/ui/theme.css`, partagés par le HUD (`ui/hud.ts`), le menu des fantômes, la fenêtre de pseudo et le panneau de réglages. Polices Barlow Condensed (chiffres) et Inter (texte), hébergées avec le jeu. Rien de tout cela ne touche à la physique : l'empreinte des règles et le classement sont inchangés.
 
 Quelques choix vérifiés en jeu :
 
@@ -156,6 +161,7 @@ Quelques choix vérifiés en jeu :
 - **Asphalte plus clair en matériau qu'en apparence** : la teinte visée à l'écran est #3B3A40, mais un matériau de cette couleur, éclairé puis passé au tone mapping ACES, rend presque noir.
 - **Signaux sans tone mapping** (boosts, bandes des checkpoints, ciel) : ils gardent exactement leur couleur, même en plein soleil.
 - **Aucun post-traitement**, densité de pixels limitée à 1,5 : budget de 60 images par seconde sur un portable.
+- **Pièces des voitures fusionnées par matériau** : chaque voiture comptait 33 pièces, soit l'essentiel des appels de dessin. Mesuré après fusion : 76 à 102 appels par image (cible 120), ~150 000 triangles dont ~70 000 pour le paysage.
 
 ## Modèle 3D de la voiture
 
@@ -185,8 +191,6 @@ Ailleurs, indique-la avec `TEST_DATABASE_URL`.
 
 ## Prochaines étapes
 
-- Direction artistique, étape 4 : paysage en vallée, bosquets d'arbres instanciés, montagnes dans la brume
-- Direction artistique, étape 5 : interface (HUD, menu des fantômes, fenêtre de pseudo) aux couleurs et polices de la DA
 - Classement complet en jeu (au-delà du top 8 du menu des fantômes), avec sa propre position
 - Vérifier la reproductibilité sous Firefox et Safari (voir ci-dessous) ; au besoin, remplacer `Math.sin`, `atan2` et `hypot` par des versions déterministes
 - Manette (la quantification des commandes est déjà en place)

@@ -1,3 +1,8 @@
+import "@fontsource/inter/400.css";
+import "@fontsource/inter/500.css";
+import "@fontsource/inter/600.css";
+import "@fontsource/barlow-condensed/700-italic.css";
+import "./ui/theme.css";
 import * as THREE from "three";
 import { STEP, createPhysics } from "@time-trial/shared/physics";
 import { ReplayRecorder, quantizeInput, type Replay } from "@time-trial/shared/replay";
@@ -15,11 +20,12 @@ import { TrackView } from "./game/track-view";
 import { createTuningPanel, loadSavedTuning } from "./game/tuning-panel";
 import { Api, ApiError, loadSession, saveSession, type RunResult, type Session } from "./online/api";
 import { choosePseudo } from "./online/pseudo-dialog";
+import { Hud } from "./ui/hud";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
 const TRACK_SLUG = DEFAULT_TRACK;
 
-const hud = document.getElementById("hud") as HTMLDivElement;
+const hud = new Hud(document.getElementById("hud") as HTMLDivElement);
 
 /** Rang lisible : 1er, 2e, 3e… */
 const ordinal = (n: number) => (n === 1 ? "1er" : `${n}e`);
@@ -47,7 +53,7 @@ async function main() {
   let result = ""; // message affiché à l'arrivée
   let onlineMessage = ""; // résultat de l'envoi au serveur
   let attempt = 0; // numéro de tentative : ignore les réponses d'une tentative abandonnée
-  let splitMessage = ""; // écart au record, affiché quelques secondes après un checkpoint
+  let split: { ms: number; against: string } | null = null; // écart affiché après un checkpoint
   let splitUntil = 0;
   let shownSplits = 0;
   let director: GhostDirector | null = null; // choix et affichage du fantôme, créé avec la scène
@@ -60,7 +66,7 @@ async function main() {
     director?.restart();
     result = "";
     onlineMessage = "";
-    splitMessage = "";
+    split = null;
     shownSplits = 0;
   };
   input.onReset = restart;
@@ -226,8 +232,7 @@ async function main() {
       const against = director?.current;
       const reference = (against ? against.splits : best?.splits)?.[shownSplits - 1];
       if (reference != null) {
-        const who = against ? against.label : "ton record";
-        splitMessage = `${formatDelta(run.splits[shownSplits - 1] - reference)} sur ${who}`;
+        split = { ms: run.splits[shownSplits - 1] - reference, against: against ? against.label : "ton record" };
         splitUntil = now + 2500;
       }
     }
@@ -239,30 +244,25 @@ async function main() {
     renderer.render(scene, camera);
 
     const tel = physics.telemetry();
-    const status = [tel.boost > 0 ? "BOOST" : "", tel.drifting ? `DRIFT ${Math.abs(tel.slipDeg).toFixed(0)}°` : ""]
-      .filter(Boolean)
-      .join("  ");
-    const lines = [
-      `${formatTime(run.phase === "finished" ? run.lastRunMs : run.timeMs)}   CP ${run.checkpointsPassed}/${run.checkpointCount}`,
-      `${tel.speedKmh.toFixed(0).padStart(3, " ")} km/h  ${status}`,
-      `Record : ${formatTime(best?.timeMs ?? null)}`,
-    ];
-    if (splitMessage && now < splitUntil) lines.push(`Checkpoint ${shownSplits} : ${splitMessage}`);
-    if (run.phase === "ready") lines.push("Accélère pour lancer le chrono");
-    if (run.phase === "finished") lines.push(`Tour bouclé · ${result} · R pour rejouer`);
-    if (onlineMessage) lines.push(onlineMessage);
-    const ghost = director?.current;
-    if (ghost) {
-      lines.push(`Fantôme : ${director!.visible ? `${ghost.description} · ${formatTime(ghost.timeMs)}` : "masqué (G)"}`);
-    }
-    if (Object.keys(changedTuning()).length > 0) lines.push("Réglages modifiés : tours hors classement");
-    const online = apiOnline === null ? "…" : apiOnline ? "en ligne" : "hors ligne";
-    lines.push(
-      "",
-      `Pilote : ${session ? session.username : "invité"} · serveur ${online}`,
-      "↑/Z accélérer · ↓/S freiner · ←/→ tourner · R retry · G fantôme · P pseudo · T réglages",
-    );
-    hud.textContent = lines.join("\n");
+    const ghost = director?.current ?? null;
+    hud.update({
+      phase: run.phase,
+      timeMs: run.phase === "finished" ? run.lastRunMs : run.timeMs,
+      checkpointsPassed: run.checkpointsPassed,
+      checkpointCount: run.checkpointCount,
+      speedKmh: tel.speedKmh,
+      boost: tel.boost > 0,
+      driftDeg: tel.drifting ? tel.slipDeg : null,
+      recordMs: best?.timeMs ?? null,
+      ghost: ghost ? { description: ghost.description, timeMs: ghost.timeMs } : null,
+      ghostHidden: director ? !director.visible : false,
+      delta: split && now < splitUntil ? split : null,
+      result: result || null,
+      online: onlineMessage || null,
+      tuned: Object.keys(changedTuning()).length > 0,
+      pilot: session?.username ?? null,
+      server: apiOnline === null ? "…" : apiOnline ? "en ligne" : "hors ligne",
+    });
     requestAnimationFrame(frame);
   }
   camera.position.set(track.spawn.x, 4, track.spawn.z - 10);
@@ -271,5 +271,5 @@ async function main() {
 
 main().catch((err) => {
   console.error(err);
-  hud.textContent = `Erreur : ${err instanceof Error ? err.message : String(err)}`;
+  hud.fail(`Erreur : ${err instanceof Error ? err.message : String(err)}`);
 });

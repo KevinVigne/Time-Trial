@@ -22,26 +22,33 @@ function makeLabel(): { sprite: THREE.Sprite; set(text: string): void } {
   texture.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false }));
   sprite.scale.set(4, 0.75, 1);
-  sprite.position.set(0, 2.1, 0);
+  sprite.position.set(0, 1.55, 0); // juste au-dessus du toit : plus haut, à hauteur des yeux de la caméra, il semblerait posé au loin
   sprite.renderOrder = 2;
+  let current = "";
+  const draw = (text: string) => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (text) {
+      ctx.font = "600 44px Inter, system-ui, sans-serif"; // police de l'interface (DA)
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const w = Math.min(canvas.width - 8, ctx.measureText(text).width + 40);
+      ctx.fillStyle = "rgba(15, 23, 38, 0.78)"; // encre de la DA
+      ctx.beginPath();
+      ctx.roundRect((canvas.width - w) / 2, 10, w, 76, 20);
+      ctx.fill();
+      ctx.fillStyle = "#f5f1e8";
+      ctx.fillText(text, canvas.width / 2, 50, canvas.width - 48);
+    }
+    texture.needsUpdate = true;
+    sprite.visible = text !== "";
+  };
+  // La police peut arriver après le premier dessin : on redessine une fois chargée.
+  void document.fonts?.ready.then(() => draw(current));
   return {
     sprite,
     set(text: string) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      if (text) {
-        ctx.font = "600 44px ui-monospace, Menlo, Consolas, monospace";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        const w = Math.min(canvas.width - 8, ctx.measureText(text).width + 40);
-        ctx.fillStyle = "rgba(15, 23, 38, 0.78)"; // encre de la DA
-        ctx.beginPath();
-        ctx.roundRect((canvas.width - w) / 2, 10, w, 76, 20);
-        ctx.fill();
-        ctx.fillStyle = "#f5f1e8";
-        ctx.fillText(text, canvas.width / 2, 50, canvas.width - 48);
-      }
-      texture.needsUpdate = true;
-      sprite.visible = text !== "";
+      current = text;
+      draw(text);
     },
   };
 }

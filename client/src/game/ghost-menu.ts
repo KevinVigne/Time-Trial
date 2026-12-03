@@ -17,27 +17,26 @@ export interface GhostOption {
 }
 
 const STYLE = `
-  #ghost-menu { position: fixed; left: 12px; bottom: 12px; width: 330px; z-index: 5;
-    color: #e8ecf5; background: rgba(11,15,26,.82); border-radius: 10px;
-    font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; }
-  #ghost-menu[hidden] { display: none; }
+  #ghost-menu { position: fixed; left: 16px; bottom: 16px; width: 330px; z-index: 5; }
   #ghost-menu header { display: flex; justify-content: space-between; align-items: baseline;
-    padding: 9px 12px 6px; border-bottom: 1px solid #2a3350; }
-  #ghost-menu header strong { font-size: 13px; }
-  #ghost-menu header span { opacity: .55; }
-  #ghost-menu ol { list-style: none; margin: 0; padding: 4px 6px 6px; }
-  #ghost-menu button { display: grid; grid-template-columns: 22px 1fr auto; gap: 2px 8px; width: 100%;
-    padding: 5px 6px; border: 0; border-radius: 6px; background: transparent; color: inherit;
-    font: inherit; text-align: left; cursor: pointer; }
-  #ghost-menu button:hover:not(:disabled) { background: #1c2540; }
-  #ghost-menu button.selected { background: #17395c; box-shadow: inset 0 0 0 1px #3aa0ff; }
+    padding: 10px 14px 8px; border-bottom: 1px solid var(--line); }
+  #ghost-menu header strong { font: italic 700 22px/1 var(--font-display); }
+  #ghost-menu header span { font-size: 12px; color: var(--text-2); }
+  #ghost-menu ol { list-style: none; margin: 0; padding: 6px; }
+  #ghost-menu button { display: grid; grid-template-columns: 24px 1fr auto; gap: 2px 10px; width: 100%;
+    padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text);
+    font: 13px/1.4 var(--font-ui); text-align: left; cursor: pointer; }
+  #ghost-menu button:hover:not(:disabled) { background: rgba(245, 241, 232, 0.06); }
+  #ghost-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #ghost-menu button.selected { background: rgba(255, 201, 60, 0.14); }
   #ghost-menu button:disabled { cursor: default; opacity: .45; }
-  #ghost-menu .digit { grid-row: span 2; align-self: center; text-align: center; border-radius: 4px;
-    background: #2a3350; font-weight: 600; }
+  #ghost-menu .digit { grid-row: span 2; align-self: center; text-align: center; border-radius: 5px;
+    background: rgba(245, 241, 232, 0.12); font-weight: 600; font-size: 12px; line-height: 20px; }
+  #ghost-menu button.selected .digit { background: var(--accent); color: var(--accent-ink); }
   #ghost-menu .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #ghost-menu .time { text-align: right; color: #8fd7ff; }
-  #ghost-menu .detail { grid-column: 2 / -1; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #ghost-menu .status { padding: 0 12px 9px; color: #ffd166; }
+  #ghost-menu .time { text-align: right; color: var(--accent); font-variant-numeric: tabular-nums; }
+  #ghost-menu .detail { grid-column: 2 / -1; font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #ghost-menu .status { padding: 0 14px 10px; font-size: 12px; color: var(--accent); }
   #ghost-menu .status:empty { display: none; }
 `;
 
@@ -54,6 +53,7 @@ export class GhostMenu {
 
     this.root = document.createElement("div");
     this.root.id = "ghost-menu";
+    this.root.className = "panel";
     this.root.innerHTML = `<header><strong>Fantôme</strong><span>clic ou touches 0–9</span></header><ol></ol><div class="status"></div>`;
     this.list = this.root.querySelector("ol")!;
     this.status = this.root.querySelector(".status")!;

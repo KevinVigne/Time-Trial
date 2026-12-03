@@ -5,20 +5,25 @@
 import { ApiError, type Api, type Session } from "./api";
 
 const STYLE = `
-  #pseudo-dialog { position: fixed; inset: 0; display: grid; place-items: center;
-    background: rgba(5, 8, 16, .55); z-index: 20; font: 14px/1.5 ui-monospace, Menlo, Consolas, monospace; }
-  #pseudo-dialog form { width: min(380px, calc(100% - 32px)); padding: 20px 22px; border-radius: 12px;
-    background: #0f1524; color: #e8ecf5; box-shadow: 0 12px 40px rgba(0,0,0,.45); }
-  #pseudo-dialog h2 { margin: 0 0 6px; font-size: 17px; }
-  #pseudo-dialog p { margin: 0 0 14px; opacity: .75; }
-  #pseudo-dialog input { width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 8px;
-    border: 1px solid #2a3350; background: #0b0f1a; color: inherit; font: inherit; }
-  #pseudo-dialog input:focus { outline: 2px solid #3aa0ff; border-color: transparent; }
-  #pseudo-dialog .error { min-height: 1.5em; margin: 6px 0 4px; color: #ff8a8a; }
+  #pseudo-dialog { position: fixed; inset: 0; display: grid; place-items: center; z-index: 20;
+    background: rgba(15, 23, 38, 0.35); }
+  #pseudo-dialog form { width: min(400px, calc(100% - 32px)); padding: 22px 24px; box-sizing: border-box;
+    box-shadow: 0 18px 50px rgba(15, 23, 38, 0.35); }
+  #pseudo-dialog h2 { margin: 0 0 6px; font: italic 700 34px/1 var(--font-display); }
+  #pseudo-dialog p { margin: 0 0 16px; font-size: 14px; line-height: 1.5; color: var(--text-2); }
+  #pseudo-dialog label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 600; }
+  #pseudo-dialog input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px;
+    border: 1px solid var(--line); background: rgba(245, 241, 232, 0.06); color: var(--text);
+    font: 15px var(--font-ui); }
+  #pseudo-dialog input::placeholder { color: var(--text-2); opacity: .8; }
+  #pseudo-dialog input:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  #pseudo-dialog .error { min-height: 1.5em; margin: 8px 0 6px; font-size: 13px; color: var(--danger); }
   #pseudo-dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
-  #pseudo-dialog button { padding: 8px 12px; border: 0; border-radius: 8px; cursor: pointer; font: inherit; }
-  #pseudo-dialog button[type=submit] { background: #3aa0ff; color: #06101f; font-weight: 600; }
-  #pseudo-dialog button[type=button] { background: transparent; color: #a9b4cc; }
+  #pseudo-dialog button { min-height: 40px; padding: 8px 14px; border: 0; border-radius: 8px; cursor: pointer;
+    font: 600 14px var(--font-ui); }
+  #pseudo-dialog button[type=submit] { background: var(--accent); color: var(--accent-ink); }
+  #pseudo-dialog button[type=button] { background: transparent; color: var(--text-2); }
+  #pseudo-dialog button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   #pseudo-dialog button:disabled { opacity: .6; cursor: wait; }
 `;
 
@@ -33,10 +38,11 @@ export function choosePseudo(api: Api): Promise<Session | null> {
   const overlay = document.createElement("div");
   overlay.id = "pseudo-dialog";
   overlay.innerHTML = `
-    <form novalidate>
+    <form class="panel" novalidate>
       <h2>Choisis ton pseudo</h2>
       <p>Tes tours seront envoyés au classement, après vérification par le serveur.</p>
-      <input name="username" autocomplete="nickname" maxlength="16" placeholder="3 à 16 caractères : lettres, chiffres, - et _" />
+      <label for="pseudo-field">Pseudo</label>
+      <input id="pseudo-field" name="username" autocomplete="nickname" maxlength="16" placeholder="3 à 16 caractères : lettres, chiffres, - et _" />
       <div class="error" role="alert"></div>
       <div class="actions">
         <button type="button">Jouer sans pseudo</button>
