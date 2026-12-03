@@ -9,7 +9,8 @@
   },
   "scripts": {
     "test": "tsx scripts/drive-test.mts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "measure": "tsx scripts/measure.mts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0"

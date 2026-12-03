@@ -125,6 +125,17 @@
   color: var(--text-2);
 }
 
+/* Rapport engagé, discret à côté de la vitesse */
+.hud-gear {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+  border-left: 1px solid currentColor;
+  padding-left: 8px;
+  margin-left: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Bas, gauche : touches */
 .hud-keys {
   position: absolute;

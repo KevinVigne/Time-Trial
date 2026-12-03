@@ -15,8 +15,14 @@ const yawOf = (p: Physics) => {
   return Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
 };
 
-/** Vise un point de la ligne centrale un peu plus loin ; `targetSpeed` en m/s. */
-export function autopilot(track: Track, targetSpeed = 28) {
+/**
+ * Vise un point de la ligne centrale un peu plus loin et règle sa vitesse sur les virages
+ * à venir : vitesse de passage selon le rayon, puis distance de freinage disponible.
+ * `targetSpeed` (m/s) plafonne la vitesse. Il ne drifte pas : il freine en braquant peu.
+ */
+export function autopilot(track: Track, targetSpeed = 120) {
+  const LAT = 60; // m/s² visés en virage, sous la limite d'adhérence
+  const BRAKE = 16; // m/s² comptés pour freiner, sous le freinage réel
   return (phys: Physics): CarInput => {
     const pos = phys.chassis.translation();
     let nearest = 0;
@@ -28,15 +34,31 @@ export function autopilot(track: Track, targetSpeed = 28) {
         nearest = i;
       }
     });
-    const aim = track.poseAt(track.samples[nearest].s + 18);
+    const s0 = track.samples[nearest].s;
+    const speed = phys.speedKmh() / 3.6;
+
+    let target = targetSpeed;
+    for (let d = 0; d <= 160; d += 4) {
+      const a = track.poseAt(s0 + d);
+      const b = track.poseAt(s0 + d + 8);
+      let dy = Math.abs(b.yaw - a.yaw);
+      if (dy > Math.PI) dy = 2 * Math.PI - dy;
+      if (dy < 1e-4) continue;
+      const corner = Math.sqrt(LAT * (8 / dy));
+      target = Math.min(target, Math.sqrt(corner * corner + 2 * BRAKE * d));
+    }
+
+    const aim = track.poseAt(s0 + Math.max(14, speed * 0.45));
     let error = Math.atan2(aim.x - pos.x, aim.z - pos.z) - yawOf(phys);
     while (error > Math.PI) error -= 2 * Math.PI;
     while (error < -Math.PI) error += 2 * Math.PI;
-    const speed = phys.speedKmh() / 3.6;
+    const braking = speed > target + 2;
+    const steer = Math.max(-1, Math.min(1, error * 3));
     return {
-      throttle: speed < targetSpeed && Math.abs(error) < 0.5 ? 1 : 0,
-      brake: Math.abs(error) > 0.6 && speed > 12 ? 1 : 0,
-      steer: Math.max(-1, Math.min(1, error * 2.5)),
+      throttle: !braking && speed < target ? 1 : 0,
+      brake: braking ? 1 : 0,
+      // En freinant, on braque peu : frein + fort braquage déclencherait un drift
+      steer: braking ? Math.max(-0.45, Math.min(0.45, steer)) : steer,
     };
   };
 }

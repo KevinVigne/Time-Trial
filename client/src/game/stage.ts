@@ -32,7 +32,7 @@ export function createStage(track: Track, width: number, height: number): Stage 
   // Brume couleur d'horizon : elle efface les lointains et cache la limite du monde.
   scene.fog = new THREE.Fog(DECOR.haze, LIGHT.fogNear, LIGHT.fogFar);
 
-  const camera = new THREE.PerspectiveCamera(70, width / height, 0.1, 1000);
+  const camera = new THREE.PerspectiveCamera(70, width / height, 0.1, 2500);
 
   // Soleil bas, en diagonale de toutes les lignes droites ; lumière d'ambiance bleutée
   // qui colore les ombres au lieu de les noircir.

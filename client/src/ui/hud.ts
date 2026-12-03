@@ -17,6 +17,8 @@ export interface HudState {
   checkpointsPassed: number;
   checkpointCount: number;
   speedKmh: number;
+  /** Rapport engagé (1 à 5). */
+  gear: number;
   boost: boolean;
   /** Angle de glisse en degrés pendant un drift, sinon null. */
   driftDeg: number | null;
@@ -54,6 +56,7 @@ export class Hud {
   private ghost: HTMLElement;
   private pilot: HTMLElement;
   private speed: HTMLElement;
+  private gear: HTMLElement;
   private boost: HTMLElement;
   private drift: HTMLElement;
   private keys: HTMLElement;
@@ -90,6 +93,7 @@ export class Hud {
     this.drift = el("span", "badge outline", speed);
     this.speed = el("span", "display hud-kmh", speed);
     el("span", "hud-unit", speed).textContent = "km/h";
+    this.gear = el("span", "hud-gear", speed);
 
     this.keys = el("div", "pill hud-keys", root);
     this.keys.textContent = "R recommencer · G fantôme · P pseudo · T réglages";
@@ -151,6 +155,7 @@ export class Hud {
     this.set(this.pilot, `${s.pilot ?? "invité"} · serveur ${s.server}`);
 
     this.set(this.speed, s.speedKmh.toFixed(0));
+    this.set(this.gear, `R${s.gear}`);
     this.show(this.boost, s.boost);
     this.show(this.drift, s.driftDeg !== null);
     if (s.driftDeg !== null) this.set(this.drift, `DRIFT ${Math.abs(s.driftDeg).toFixed(0)}°`);

@@ -43,6 +43,24 @@ Le client seul suffit pour conduire : sans serveur, les temps restent locaux.
 | Fantôme (afficher/masquer) | G |
 | Choisir un pseudo | P |
 | Panneau de réglages | T |
+| Drifter (au-dessus de ~185 km/h) | braquer, puis taper le frein ; garder le braquage |
+
+## Conduite façon Trackmania 2020
+
+La voiture imite la Stadium Car de Trackmania 2020. Nadeo n'a jamais publié sa physique : le modèle reproduit le **comportement mesuré par la communauté**, pas le code du jeu.
+
+| Repère | Trackmania 2020 (communauté) | Ici (`npm run measure -w shared`) |
+| --- | --- | --- |
+| Rapports | 102 / 162 / 235 / 342 km/h | identiques, avec une courte coupure à chaque passage |
+| Glisse à fond de braquage sur route | pas avant ~600 km/h | idem (adhérence latérale de 120 m/s²) |
+| Drift | frein + braquage au-dessus de ~180-190 km/h, sans perte de vitesse | au-dessus de 185 km/h, virage 1,3× plus serré, ~0 km/h perdu |
+| Braquage au clavier | immédiat | immédiat, rayon qui grandit avec la vitesse |
+| 0 → 100 / 0 → 200 km/h | non publié | ~1,6 s / ~4,7 s (estimation) |
+| Gravité | non publiée, plus forte que la réalité | 15 m/s² (estimation, réglable) |
+
+Le modèle est « arcade » : vitesse et lacet sont pilotés directement (`shared/src/physics.ts`), Rapier ne gère que la suspension, la gravité et les chocs. La détection continue des collisions (CCD) empêche de traverser les murs à haute vitesse.
+
+Le circuit de test fait **1,7 km** (lignes droites de 300 m, courbe rapide, chicane, épingle à drifter) pour qu'on puisse y dépasser 280 km/h.
 
 ## Organisation du dépôt
 
@@ -59,6 +77,7 @@ shared/   Code du jeu commun au client et au serveur (aucune dépendance au navi
   src/car-model.ts    Mesures du modèle 3D : géométrie partagée physique / rendu
   src/testing/        Pilote automatique pour les tests
   scripts/drive-test.mts   Tests du code de jeu
+  scripts/measure.mts      Mesures de conduite (accélération, freinage, virage, drift)
 client/   Jeu (Three.js)
   src/main.ts         Boucle de jeu, caméra, branchement du HUD
   src/game/art.ts     Direction artistique : palette et lumière, source unique
@@ -179,6 +198,7 @@ Appuie sur **T** en jeu : chaque paramètre (moteur, direction, suspension, drif
 npm test                       # tout : code de jeu puis API
 npm test -w shared             # conduite, chrono, rejeu exact (sans navigateur ni base)
 npm test -w server             # API sur une vraie base PostgreSQL
+npm run measure -w shared      # repères de conduite sur terrain plat
 ```
 
 Les tests de l'API **vident** leur base, qui doit donc être dédiée et porter un nom finissant par `_test`. Avec Docker, une fois :

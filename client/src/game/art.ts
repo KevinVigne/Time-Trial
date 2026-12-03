@@ -71,8 +71,8 @@ export const LIGHT = {
   hemiSky: 0x9ec2ee,
   hemiGround: 0x6e5b3f,
   hemiIntensity: 1.35,
-  fogNear: 120,
-  fogFar: 650,
+  fogNear: 160,
+  fogFar: 950,
   /** Intensité émissive des signaux (boosts, checkpoints) : vifs même à l'ombre. */
   signalGlow: 0.35,
 } as const;

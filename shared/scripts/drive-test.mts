@@ -71,11 +71,58 @@ check("le drift se déclenche", drifted);
 p = await fresh();
 drive(p, GO, 180);
 const baseSpeed = p.speedKmh();
-tuning.engineForce = 5000;
+tuning.power = 1.5;
 p = await fresh();
 drive(p, GO, 180);
-check("engineForce plus haut → plus rapide", p.speedKmh() > baseSpeed + 5, `(${baseSpeed.toFixed(0)} → ${p.speedKmh().toFixed(0)} km/h)`);
+check("puissance plus haute → plus rapide", p.speedKmh() > baseSpeed + 5, `(${baseSpeed.toFixed(0)} → ${p.speedKmh().toFixed(0)} km/h)`);
 resetTuning();
+
+// Repères Trackmania 2020, mesurés sur un terrain plat sans murs (les lignes droites
+// du circuit sont trop courtes pour atteindre 300 km/h).
+const openGround = () => createPhysics({ ...track, walls: [], obstacles: [], boostPads: [] });
+p = await openGround();
+let t100 = -1;
+for (let i = 0; i < 300 && t100 < 0; i++) {
+  p.step(GO);
+  if (p.speedKmh() >= 100) t100 = i / 60;
+}
+check("0 → 100 km/h en moins de 2 s", t100 > 0 && t100 < 2, `(${t100.toFixed(2)} s)`);
+check("rapport engagé affiché", p.telemetry().gear === 1 || p.telemetry().gear === 2, `(rapport ${p.telemetry().gear})`);
+
+p = await openGround();
+while (p.speedKmh() < 300) p.step(GO);
+let maxSlip = 0;
+for (let i = 0; i < 60; i++) {
+  p.step({ throttle: p.speedKmh() < 300 ? 1 : 0, brake: 0, steer: 1 });
+  maxSlip = Math.max(maxSlip, Math.abs(p.telemetry().slipDeg));
+}
+check("aucune glisse à fond de braquage à 300 km/h", maxSlip < 5 && !p.telemetry().drifting, `(${maxSlip.toFixed(1)}°)`);
+
+p = await openGround();
+while (p.speedKmh() < 250) p.step(GO);
+const driftStart = p.speedKmh();
+let driftAngle = 0;
+for (let i = 0; i < 60; i++) {
+  p.step({ throttle: 1, brake: i < 6 ? 1 : 0, steer: 1 });
+  driftAngle = Math.max(driftAngle, Math.abs(p.telemetry().slipDeg));
+}
+check(
+  "drift en travers sans perte de vitesse",
+  p.telemetry().drifting && driftAngle > 20 && p.speedKmh() > driftStart - 10,
+  `(${driftStart.toFixed(0)} → ${p.speedKmh().toFixed(0)} km/h, ${driftAngle.toFixed(0)}°)`,
+);
+p.step({ throttle: 1, brake: 0, steer: 0 });
+for (let i = 0; i < 30; i++) p.step({ throttle: 1, brake: 0, steer: 0 });
+check("lâcher le braquage rend l'adhérence", !p.telemetry().drifting && Math.abs(p.telemetry().slipDeg) < 3, `(${p.telemetry().slipDeg.toFixed(1)}°)`);
+
+let drifted150 = false;
+p = await openGround();
+while (p.speedKmh() < 150) p.step(GO);
+for (let i = 0; i < 20; i++) {
+  p.step({ throttle: 0, brake: 1, steer: 1 });
+  if (p.telemetry().drifting) drifted150 = true;
+}
+check("pas de drift en dessous de ~185 km/h", !drifted150);
 
 p = await fresh();
 for (let i = 0; i < 1200; i++) {

@@ -172,12 +172,13 @@ async function main() {
     camYaw += diff * (1 - Math.exp(-5 * dt));
 
     desired.set(-Math.sin(camYaw) * 8, 3.2, -Math.cos(camYaw) * 8).add(car.group.position);
-    camera.position.lerp(desired, 1 - Math.exp(-8 * dt));
+    // Suivi serré : à 300 km/h, un suivi plus lâche laisserait la caméra loin derrière.
+    camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
     camTarget.copy(car.group.position).add(new THREE.Vector3(0, 1, 0));
     camera.lookAt(camTarget);
 
     // Champ de vision qui s'élargit avec la vitesse et le boost
-    const fov = 70 + Math.min(tel.speedKmh, 200) * 0.06 + (tel.boost > 0 ? 8 : 0);
+    const fov = 70 + Math.min(tel.speedKmh, 450) * 0.035 + (tel.boost > 0 ? 6 : 0);
     camera.fov += (fov - camera.fov) * (1 - Math.exp(-4 * dt));
     camera.updateProjectionMatrix();
 
@@ -251,6 +252,7 @@ async function main() {
       checkpointsPassed: run.checkpointsPassed,
       checkpointCount: run.checkpointCount,
       speedKmh: tel.speedKmh,
+      gear: tel.gear,
       boost: tel.boost > 0,
       driftDeg: tel.drifting ? tel.slipDeg : null,
       recordMs: best?.timeMs ?? null,

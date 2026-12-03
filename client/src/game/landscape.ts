@@ -16,10 +16,9 @@ import type { Track } from "@time-trial/shared/track";
 import { DECOR } from "./art";
 
 /** Rien de haut à moins de cette distance de la ligne centrale (bord de piste à 7 m). */
-const CLEAR_ZONE = 22;
-const TERRAIN_SIZE = 1400;
-const TERRAIN_SEGMENTS = 150; // facettes d'environ 9 m
-const MAX_TREES = 600;
+const CLEAR_ZONE = 26;
+const FACET = 9; // taille des facettes du sol (m)
+const MAX_TREES = 900;
 
 // --- Hasard déterministe et bruit -------------------------------------------------
 
@@ -71,6 +70,8 @@ export interface Relief {
   height(x: number, z: number): number;
   /** Centre du circuit, autour duquel le paysage est construit. */
   center: THREE.Vector2;
+  /** Distance du centre au point du circuit le plus éloigné. */
+  radius: number;
 }
 
 export function createRelief(track: Track): Relief {
@@ -86,6 +87,8 @@ export function createRelief(track: Track): Relief {
     maxZ = Math.max(maxZ, p.z);
   }
   const center = new THREE.Vector2((minX + maxX) / 2, (minZ + maxZ) / 2);
+  let radius = 0;
+  for (const p of pts) radius = Math.max(radius, Math.hypot(p.x - center.x, p.z - center.y));
 
   const distance = (x: number, z: number) => {
     let best = Infinity;
@@ -105,13 +108,16 @@ export function createRelief(track: Track): Relief {
     return hills + highlands;
   };
 
-  return { distance, height, center };
+  return { distance, height, center, radius };
 }
 
 // --- Sol ------------------------------------------------------------------------------
 
 function createTerrain(relief: Relief): THREE.Mesh {
-  const geo = new THREE.PlaneGeometry(TERRAIN_SIZE, TERRAIN_SIZE, TERRAIN_SEGMENTS, TERRAIN_SEGMENTS);
+  // Le sol va jusqu'au pied des montagnes lointaines
+  const size = 2 * (relief.radius + 420);
+  const segments = Math.ceil(size / FACET);
+  const geo = new THREE.PlaneGeometry(size, size, segments, segments);
   geo.rotateX(-Math.PI / 2);
   geo.translate(relief.center.x, 0, relief.center.y);
   const pos = geo.getAttribute("position");
@@ -191,9 +197,9 @@ function scatterTrees(relief: Relief): THREE.Matrix4[][] {
   const q = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
   // Bosquets de 5 à 15 arbres, jamais une pluie uniforme ; clairières entre eux.
-  for (let attempt = 0; attempt < 400 && total < MAX_TREES; attempt++) {
+  for (let attempt = 0; attempt < 700 && total < MAX_TREES; attempt++) {
     const angle = random() * Math.PI * 2;
-    const radius = 40 + random() * 300;
+    const radius = 40 + random() * (relief.radius + 120);
     const cx = relief.center.x + Math.cos(angle) * radius;
     const cz = relief.center.y + Math.sin(angle) * radius;
     const dc = relief.distance(cx, cz);
@@ -313,8 +319,8 @@ export function createLandscape(track: Track): THREE.Group {
   group.add(instanced(rockGeo, rockMat, placeRocks(track, relief)));
 
   // Deux couches de montagnes, la plus lointaine plus haute et plus bleutée
-  group.add(mountainRing(relief.center, 540, 55, 140, DECOR.mountainFar, 11));
-  group.add(mountainRing(relief.center, 410, 25, 75, DECOR.mountainNear, 23));
+  group.add(mountainRing(relief.center, relief.radius + 360, 55, 140, DECOR.mountainFar, 11));
+  group.add(mountainRing(relief.center, relief.radius + 230, 25, 75, DECOR.mountainNear, 23));
 
   return group;
 }
