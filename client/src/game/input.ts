@@ -4,11 +4,13 @@ import type { CarInput } from "./physics";
 export class KeyboardInput {
   private down = new Set<string>();
   onReset: () => void = () => {};
+  onToggleGhost: () => void = () => {};
 
   constructor() {
     window.addEventListener("keydown", (e) => {
       if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault();
       if (e.code === "KeyR" && !e.repeat) this.onReset();
+      if (e.code === "KeyG" && !e.repeat) this.onToggleGhost();
       this.down.add(e.code);
     });
     window.addEventListener("keyup", (e) => this.down.delete(e.code));

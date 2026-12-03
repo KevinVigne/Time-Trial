@@ -38,6 +38,7 @@ cd client && npm install && npm run dev
 | Freiner | ↓ / S / Espace |
 | Tourner | ← → / Q D / A D |
 | Retry | R |
+| Fantôme (afficher/masquer) | G |
 | Panneau de réglages | T |
 
 ## Chronométrage
@@ -45,6 +46,14 @@ cd client && npm install && npm run dev
 Format : **un tour, départ arrêté**. La voiture démarre sur la ligne, le chrono part à la première commande, et le tour est validé au retour sur la ligne d'arrivée — à condition d'avoir franchi les 3 checkpoints dans l'ordre (les arches bleues, qui verdissent au passage). Le meilleur temps est gardé dans le navigateur ; **R** relance une tentative.
 
 `client/src/game/timing.ts` est pur comme la physique et avance par pas fixes de 1/60 s : il pourra rejouer un enregistrement d'inputs et retrouver exactement le même temps, côté client comme côté serveur pour valider un record. Le franchissement est interpolé **à l'intérieur** du pas, donc le temps ne dépend pas de la vitesse de la machine.
+
+## Fantômes
+
+Le meilleur tour est rejouable : on enregistre **les commandes**, pas les positions. C'est léger (3 octets par pas, ~7 ko pour un tour de 30 s) et surtout vérifiable — le serveur pourra rejouer ces commandes dans le même moteur pour valider un temps annoncé.
+
+Le fantôme tourne dans son **propre monde physique**, identique mais séparé : les deux voitures ne se gênent pas et les obstacles renversés par l'une ne dévient pas l'autre. Il repart du même état et rejoue les mêmes commandes, donc il refait le tour à l'identique — vérifié par le test : trajectoire à 0,000 cm près et temps à la milliseconde près sur un tour complet.
+
+**Piège à connaître :** les commandes sont quantifiées sur un octet, et il faut appliquer `quantizeInput()` **avant** de les donner à la physique. Sinon la voiture roule avec la valeur exacte et le fantôme avec la valeur arrondie : l'écart est minuscule, mais le fantôme rejoue en boucle ouverte, sans se corriger, et finit dans le mur au bout de quelques secondes. Au clavier les valeurs sont déjà 0, 1 ou −1 ; à la manette ce sera indispensable.
 
 ## Modèle 3D de la voiture
 
@@ -69,6 +78,8 @@ cd client && npm run test:physics
 ```
 client/src/game/physics.ts   Physique Rapier à pas fixe (60 Hz), sans dépendance au rendu
 client/src/game/timing.ts    Chrono : portes, checkpoints, splits (pur, rejouable)
+client/src/game/replay.ts    Enregistrement et relecture des commandes (format compact)
+client/src/game/ghost.ts     Fantôme : second monde physique piloté par un rejeu
 client/src/game/tuning.ts    Paramètres de conduite réglables (valeurs par défaut, bornes)
 client/src/game/tuning-panel.ts  Panneau de réglages en direct (touche T)
 client/src/game/input.ts     Lecture du clavier
@@ -84,6 +95,7 @@ server/sql/init.sql          Schéma de la base
 ## Prochaines étapes
 
 - Régler le ressenti de conduite : réactivité, suspension, drift, manette
-- Enregistrement des inputs et voiture fantôme (son record, le record du circuit, un joueur du classement)
-- Identification par pseudo, envoi des temps et classement par circuit
-- Validation des temps côté serveur en rejouant les inputs
+- Identification par pseudo, envoi des temps et des rejeux au serveur
+- Classement par circuit, et fantôme au choix : son record, le record du circuit, un joueur du classement
+- Validation des temps côté serveur en rejouant les commandes
+- Manette (la quantification des commandes est déjà en place)
