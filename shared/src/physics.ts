@@ -5,12 +5,23 @@ import { CHASSIS_HALF, CHASSIS_MASS, CHASSIS_REST_HEIGHT, WHEELS } from "./car-m
 
 /**
  * Physique du jeu, volontairement indépendante du rendu (aucun import DOM / Three.js).
- * Elle tourne à pas fixe : c'est ce qui permettra plus tard d'enregistrer les inputs
- * et de les rejouer à l'identique (fantômes + validation côté serveur).
+ *
+ * Elle doit être **reproductible au bit près** : le fantôme et la validation serveur
+ * rejouent les commandes d'un tour et doivent retrouver exactement le même temps.
+ * D'où trois règles :
+ *  - pas fixe de 1/60 s ;
+ *  - chaque tour part d'un monde **neuf** : `reset()` reconstruit tout, car Rapier garde
+ *    des caches internes (impulsions de contact, état des roues) qu'un simple repositionnement
+ *    ne vide pas ;
+ *  - le monde neuf est posé pendant SETTLE_STEPS pas, puis le jeu le fige jusqu'à la
+ *    première commande : le temps passé à attendre sur la ligne ne change rien.
  */
 
 export const PHYSICS_HZ = 60;
 export const STEP = 1 / PHYSICS_HZ;
+
+/** Pas simulés à la création d'un monde, le temps que la voiture se pose sur ses roues. */
+export const SETTLE_STEPS = 120;
 
 export interface CarInput {
   throttle: number; // 0..1
@@ -39,16 +50,25 @@ export interface Prop {
   obstacle: Obstacle;
 }
 
+/**
+ * Accès à la simulation. `world`, `chassis`, `vehicle` et `props` changent d'objet à chaque
+ * `reset()` : il faut les relire à chaque utilisation, ne pas les garder de côté.
+ */
 export interface Physics {
-  world: RAPIER.World;
-  chassis: RAPIER.RigidBody;
-  vehicle: RAPIER.DynamicRayCastVehicleController;
-  props: Prop[]; // obstacles mobiles (caisses, cônes)
+  readonly world: RAPIER.World;
+  readonly chassis: RAPIER.RigidBody;
+  readonly vehicle: RAPIER.DynamicRayCastVehicleController;
+  readonly props: Prop[]; // obstacles mobiles (caisses, cônes)
   step(input: CarInput): void;
+  /** Reconstruit un monde neuf et repose la voiture sur la ligne de départ. */
   reset(): void;
+  /** Libère la mémoire WebAssembly ; l'objet n'est plus utilisable ensuite. */
+  dispose(): void;
   speedKmh(): number;
   telemetry(): Telemetry;
 }
+
+type Simulation = Omit<Physics, "reset" | "dispose"> & { free(): void };
 
 function yawQuat(yaw: number) {
   return { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
@@ -77,6 +97,41 @@ function shapeDesc(o: Obstacle): RAPIER.ColliderDesc {
 export async function createPhysics(track: Track): Promise<Physics> {
   await RAPIER.init();
 
+  const fresh = () => {
+    const created = buildSimulation(track);
+    for (let i = 0; i < SETTLE_STEPS; i++) created.step(NO_INPUT);
+    return created;
+  };
+  let sim = fresh();
+
+  return {
+    get world() {
+      return sim.world;
+    },
+    get chassis() {
+      return sim.chassis;
+    },
+    get vehicle() {
+      return sim.vehicle;
+    },
+    get props() {
+      return sim.props;
+    },
+    step: (input) => sim.step(input),
+    reset() {
+      sim.free();
+      sim = fresh();
+    },
+    dispose() {
+      sim.free();
+    },
+    speedKmh: () => sim.speedKmh(),
+    telemetry: () => sim.telemetry(),
+  };
+}
+
+/** Construit un monde complet : sol, murs, obstacles, voiture. Toujours dans le même ordre. */
+function buildSimulation(track: Track): Simulation {
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   world.timestep = STEP;
 
@@ -112,7 +167,8 @@ export async function createPhysics(track: Track): Promise<Physics> {
   }
 
   // Châssis
-  const spawn = { x: track.spawn.x, y: CHASSIS_REST_HEIGHT + 0.25, z: track.spawn.z };
+  // À peine au-dessus de la hauteur de repos : la voiture se pose sans rebondir.
+  const spawn = { x: track.spawn.x, y: CHASSIS_REST_HEIGHT + 0.02, z: track.spawn.z };
   const spawnRot = yawQuat(track.spawn.yaw);
   const chassis = world.createRigidBody(
     RAPIER.RigidBodyDesc.dynamic()
@@ -252,22 +308,9 @@ export async function createPhysics(track: Track): Promise<Physics> {
     world.step();
   }
 
-  function reset() {
-    chassis.setTranslation(spawn, true);
-    chassis.setRotation(spawnRot, true);
-    chassis.setLinvel({ x: 0, y: 0, z: 0 }, true);
-    chassis.setAngvel({ x: 0, y: 0, z: 0 }, true);
-    for (const { body, obstacle: o } of props) {
-      body.setTranslation({ x: o.x, y: o.y, z: o.z }, true);
-      body.setRotation(yawQuat(o.yaw), true);
-      body.setLinvel({ x: 0, y: 0, z: 0 }, true);
-      body.setAngvel({ x: 0, y: 0, z: 0 }, true);
-    }
-    steerState = 0;
-    boostTimer = 0;
-    drifting = false;
-    rearGrip = 1;
-    slip = 0;
+  function free() {
+    world.removeVehicleController(vehicle);
+    world.free();
   }
 
   function speedKmh() {
@@ -278,5 +321,5 @@ export async function createPhysics(track: Track): Promise<Physics> {
     return { speedKmh: speedKmh(), boost: boostTimer, drifting, slipDeg: (slip * 180) / Math.PI };
   }
 
-  return { world, chassis, vehicle, props, step, reset, speedKmh, telemetry };
+  return { world, chassis, vehicle, props, step, free, speedKmh, telemetry };
 }

@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import type { Physics } from "./physics";
-import { CHASSIS_HALF, MODEL_OFFSET, MODEL_SCALE, MODEL_URL, WHEELS, WHEEL_PART_NAMES } from "./car-model";
+import type { Physics } from "@time-trial/shared/physics";
+import { CHASSIS_HALF, MODEL_OFFSET, MODEL_SCALE, MODEL_URL, WHEELS, WHEEL_PART_NAMES } from "@time-trial/shared/car-model";
 
 /**
  * Représentation 3D de la voiture.

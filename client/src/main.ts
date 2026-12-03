@@ -1,76 +1,51 @@
 import * as THREE from "three";
-import { createPhysics, STEP } from "./game/physics";
-import { KeyboardInput } from "./game/input";
+import { STEP, createPhysics } from "@time-trial/shared/physics";
+import { ReplayRecorder, quantizeInput, type Replay } from "@time-trial/shared/replay";
+import { stepRun } from "@time-trial/shared/simulate";
+import { RunTimer, formatDelta, formatTime } from "@time-trial/shared/timing";
+import { DEFAULT_TRACK, getTrackInfo } from "@time-trial/shared/tracks";
+import { changedTuning } from "@time-trial/shared/tuning";
+import { physicsVersion } from "@time-trial/shared/version";
+import { loadBest, saveBest, type BestRun } from "./game/best-run";
 import { CarView } from "./game/car-view";
-import { createTestTrack } from "./game/track";
+import { Ghost } from "./game/ghost";
+import { KeyboardInput } from "./game/input";
 import { TrackView } from "./game/track-view";
 import { createTuningPanel, loadSavedTuning } from "./game/tuning-panel";
-import { RunTimer, formatDelta, formatTime } from "./game/timing";
-import { ReplayRecorder, isReplay, quantizeInput, type Replay } from "./game/replay";
-import { Ghost } from "./game/ghost";
+import { Api, ApiError, loadSession, saveSession, type RunResult, type Session } from "./online/api";
+import { choosePseudo } from "./online/pseudo-dialog";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
-const TRACK_SLUG = "first-steps";
-const BEST_KEY = `time-trial:best:${TRACK_SLUG}`;
-
-/** Meilleur tour enregistré localement : temps, splits et commandes à rejouer. */
-interface BestRun {
-  timeMs: number;
-  splits: number[];
-  replay: Replay | null;
-}
-
-function loadBest(): BestRun | null {
-  try {
-    const raw = localStorage.getItem(BEST_KEY);
-    if (raw === null) return null;
-    const value: unknown = JSON.parse(raw);
-    // Ancien format : un simple nombre de millisecondes, sans enregistrement.
-    if (typeof value === "number") {
-      return Number.isFinite(value) && value > 0 ? { timeMs: value, splits: [], replay: null } : null;
-    }
-    const run = value as BestRun;
-    if (!run || typeof run !== "object" || !Number.isFinite(run.timeMs) || run.timeMs <= 0) return null;
-    return {
-      timeMs: run.timeMs,
-      splits: Array.isArray(run.splits) ? run.splits.filter((v) => Number.isFinite(v)) : [],
-      replay: isReplay(run.replay) ? run.replay : null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function saveBest(run: BestRun) {
-  try {
-    localStorage.setItem(BEST_KEY, JSON.stringify(run));
-  } catch {
-    /* stockage plein ou indisponible : on garde le record en mémoire */
-  }
-}
+const TRACK_SLUG = DEFAULT_TRACK;
 
 const hud = document.getElementById("hud") as HTMLDivElement;
 
-/** Dit si l'API répond, pour l'afficher dans le HUD. */
-async function checkApi(): Promise<string> {
-  try {
-    const res = await fetch(`${API_URL}/health`);
-    return res.ok ? "en ligne" : `erreur ${res.status}`;
-  } catch {
-    return "hors ligne";
-  }
+/** Rang lisible : 1er, 2e, 3e… */
+const ordinal = (n: number) => (n === 1 ? "1er" : `${n}e`);
+
+function describeResult(r: RunResult): string {
+  const place = `${ordinal(r.rank)} / ${r.players}`;
+  if (r.personalBest && r.previousBestMs === null) return `Classement : ${place} · premier temps en ligne !`;
+  if (r.personalBest) return `Classement : ${place} · record perso ${formatDelta(r.timeMs - r.previousBestMs!)}`;
+  return `Classement : ${place} · ton record en ligne : ${formatTime(r.bestMs)}`;
 }
 
 async function main() {
   loadSavedTuning();
   createTuningPanel();
-  const track = createTestTrack();
+  const track = getTrackInfo(TRACK_SLUG)!.create();
   const physics = await createPhysics(track);
+  const rules = physicsVersion(track);
   const input = new KeyboardInput();
   const timer = new RunTimer(track);
   const recorder = new ReplayRecorder();
-  let best = loadBest();
+  const api = new Api(API_URL);
+  let session: Session | null = loadSession();
+  let apiOnline: boolean | null = null; // null : pas encore vérifié
+  let best: BestRun | null = loadBest(TRACK_SLUG, rules);
   let result = ""; // message affiché à l'arrivée
+  let onlineMessage = ""; // résultat de l'envoi au serveur
+  let attempt = 0; // numéro de tentative : ignore les réponses d'une tentative abandonnée
   let splitMessage = ""; // écart au record, affiché quelques secondes après un checkpoint
   let splitUntil = 0;
   let shownSplits = 0;
@@ -78,11 +53,13 @@ async function main() {
   let ghostVisible = true;
 
   const restart = () => {
+    attempt++;
     physics.reset();
     timer.reset();
     recorder.reset();
     ghost?.restart();
     result = "";
+    onlineMessage = "";
     splitMessage = "";
     shownSplits = 0;
   };
@@ -90,6 +67,59 @@ async function main() {
   input.onToggleGhost = () => {
     ghostVisible = !ghostVisible;
   };
+  const askPseudo = async () => {
+    const chosen = await choosePseudo(api);
+    if (chosen) {
+      session = chosen;
+      saveSession(chosen);
+      apiOnline = true;
+    }
+  };
+  input.onChoosePseudo = () => void askPseudo();
+
+  // Au démarrage : on vérifie la session gardée, ou on propose un pseudo si le serveur répond.
+  void (async () => {
+    apiOnline = await api.health();
+    if (!apiOnline) return;
+    if (session) {
+      try {
+        await api.me(session.token);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          session = null; // base remise à zéro côté serveur : il faut un nouveau pseudo
+          saveSession(null);
+        }
+      }
+    }
+    if (!session) await askPseudo();
+  })();
+
+  /** Envoie un tour bouclé au serveur, qui le rejoue avant de le classer. */
+  async function submit(replay: Replay) {
+    if (!session) {
+      onlineMessage = "Tour non envoyé : choisis un pseudo (P) pour entrer au classement";
+      return;
+    }
+    const sentFor = attempt;
+    onlineMessage = "Vérification par le serveur…";
+    try {
+      const res = await api.submitRun(session.token, replay);
+      if (sentFor === attempt) onlineMessage = describeResult(res);
+      apiOnline = true;
+    } catch (err) {
+      if (sentFor !== attempt) return;
+      if (err instanceof ApiError && err.status === 0) {
+        apiOnline = false;
+        onlineMessage = "Serveur injoignable : tour non envoyé";
+      } else if (err instanceof ApiError && err.status === 401) {
+        session = null;
+        saveSession(null);
+        onlineMessage = "Pseudo inconnu du serveur : choisis-en un (P)";
+      } else {
+        onlineMessage = `Tour refusé : ${err instanceof Error ? err.message : "erreur inattendue"}`;
+      }
+    }
+  }
 
   // --- Rendu ---
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -182,9 +212,6 @@ async function main() {
   }
 
   // --- Boucle : physique à pas fixe, rendu à la fréquence de l'écran ---
-  let apiStatus = "…";
-  checkApi().then((s) => (apiStatus = s));
-
   let last = performance.now();
   let acc = 0;
   function frame(now: number) {
@@ -192,33 +219,36 @@ async function main() {
     last = now;
     acc += dt;
     while (acc >= STEP) {
-      // Quantifiée dès maintenant : la voiture roule avec exactement ce que le fantôme rejouera.
+      // Quantifiée dès maintenant : la voiture roule avec exactement ce que le fantôme
+      // et le serveur rejoueront.
       const command = quantizeInput(input.read());
-      const wasRunning = timer.state.phase === "running";
-      physics.step(command);
-      const p = physics.chassis.translation();
-      timer.step(command, p.x, p.z);
-      // On n'enregistre que les pas réellement chronométrés, pour que le pas 0 du
-      // rejeu corresponde au départ du tour. Le fantôme avance exactement en même temps.
-      const phase = timer.state.phase;
-      if (phase === "running" || (wasRunning && phase === "finished")) {
+      // Même fonction que le serveur : un pas chronométré est enregistré, et le fantôme
+      // avance en même temps. Avant le départ, la physique reste figée.
+      if (stepRun(physics, timer, command)) {
         recorder.record(command);
         ghost?.step();
       }
       acc -= STEP;
     }
 
-    // Arrivée : on retient le temps, et le record s'il est battu — avec son rejeu.
+    // Arrivée : record local (avec son rejeu pour le fantôme) et envoi au serveur.
     const run = timer.state;
     if (run.phase === "finished" && result === "") {
       const time = run.lastRunMs!;
-      if (best === null || time < best.timeMs) {
-        result = best === null ? "Premier temps !" : `Record battu ! ${formatDelta(time - best.timeMs)}`;
-        best = { timeMs: time, splits: run.splits, replay: recorder.finish(time) };
-        saveBest(best);
-        void loadGhost(best.replay!);
+      const tuned = Object.keys(changedTuning()).length > 0;
+      if (tuned) {
+        result = "hors classement : réglages modifiés";
       } else {
-        result = `${formatDelta(time - best.timeMs)} du record`;
+        const replay = recorder.finish(time, TRACK_SLUG, rules);
+        if (best === null || time < best.timeMs) {
+          result = best === null ? "Premier temps !" : `Record battu ! ${formatDelta(time - best.timeMs)}`;
+          best = { timeMs: time, splits: run.splits, replay };
+          saveBest(TRACK_SLUG, best);
+          void loadGhost(replay);
+        } else {
+          result = `${formatDelta(time - best.timeMs)} du record`;
+        }
+        void submit(replay);
       }
     }
 
@@ -253,11 +283,14 @@ async function main() {
     if (splitMessage && now < splitUntil) lines.push(`Checkpoint ${shownSplits} : ${splitMessage}`);
     if (run.phase === "ready") lines.push("Accélère pour lancer le chrono");
     if (run.phase === "finished") lines.push(`Tour bouclé · ${result} · R pour rejouer`);
+    if (onlineMessage) lines.push(onlineMessage);
     if (ghost?.hasReplay) lines.push(`Fantôme : ${ghostVisible ? formatTime(ghost.timeMs) : "masqué"}`);
+    if (Object.keys(changedTuning()).length > 0) lines.push("Réglages modifiés : tours hors classement");
+    const online = apiOnline === null ? "…" : apiOnline ? "en ligne" : "hors ligne";
     lines.push(
       "",
-      `API : ${apiStatus}`,
-      "↑/Z accélérer · ↓/S freiner/reculer · ←/→ tourner · R retry · G fantôme · T réglages",
+      `Pilote : ${session ? session.username : "invité"} · serveur ${online}`,
+      "↑/Z accélérer · ↓/S freiner · ←/→ tourner · R retry · G fantôme · P pseudo · T réglages",
     );
     hud.textContent = lines.join("\n");
     requestAnimationFrame(frame);

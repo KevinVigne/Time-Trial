@@ -1,0 +1,22 @@
+{
+  "name": "@time-trial/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Code du jeu commun au client et au serveur : physique, circuit, chrono, rejeu.",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "tsx scripts/drive-test.mts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3"
+  }
+}

@@ -6,9 +6,9 @@
  * ne changent pas la trajectoire de l'autre. Comme la physique avance par pas fixes
  * et repart du même état, rejouer les mêmes commandes redonne le même tour.
  */
-import { createPhysics, type Physics } from "./physics";
-import { ReplayPlayer, type Replay } from "./replay";
-import type { Track } from "./track";
+import { createPhysics, type Physics } from "@time-trial/shared/physics";
+import { ReplayPlayer, type Replay } from "@time-trial/shared/replay";
+import type { Track } from "@time-trial/shared/track";
 import { CarView } from "./car-view";
 
 export class Ghost {

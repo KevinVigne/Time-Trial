@@ -1,101 +1,157 @@
 # Time Trial
 
-Jeu de course 3D en time trial, multijoueur asynchrone (fantômes + classement).
+Jeu de course 3D en time trial, multijoueur asynchrone : chacun roule seul, le serveur **rejoue** chaque tour pour le valider, puis le classe.
 
-**Stack :** Three.js + Rapier (client, TypeScript, Vite) · Node.js + Fastify (API) · PostgreSQL · Docker
+**Stack :** Three.js + Rapier (client, TypeScript, Vite) · Node.js + Fastify (API) · PostgreSQL · Docker · monorepo à workspaces npm
 
 ## Démarrage
 
 ```bash
-docker compose up --build
+copy .env.example .env        # Windows (ou cp sous macOS / Linux) — une seule fois
+docker compose up --build -V
 ```
 
 - Jeu : http://localhost:5173
-- API : http://localhost:3000/health et http://localhost:3000/api/tracks
-- Base : `localhost:5432` (identifiants dans `.env`)
+- API : http://localhost:3000/health
 
-Au premier lancement, `server/sql/init.sql` crée les tables (`players`, `tracks`, `runs`) et un circuit de départ.
-Pour repartir d'une base vide : `docker compose down -v`.
+`-V` recrée les volumes de dépendances des conteneurs. Il est **indispensable la première fois après cette version** (le projet est passé en monorepo), et plus généralement après tout changement de `package.json`. Sans lui, Docker réutilise les anciennes dépendances et le client ne trouve pas `@time-trial/shared`.
+
+La base existante est conservée et mise à jour automatiquement au démarrage du serveur. Pour repartir d'une base vide : `docker compose down -v`.
 
 ## Sans Docker
 
+Node 20 ou plus. Les dépendances s'installent **à la racine** (workspaces) :
+
 ```bash
-# Base de données : lance seulement le service db
-docker compose up db
-
-# API
-cd server && npm install && npm run dev
-
-# Client
-cd client && npm install && npm run dev
+npm install
+docker compose up db           # ou un PostgreSQL local
+npm run dev:server             # API sur :3000
+npm run dev:client             # jeu sur :5173
 ```
+
+Le client seul suffit pour conduire : sans serveur, les temps restent locaux.
 
 ## Contrôles
 
 | Action | Touches |
 | --- | --- |
 | Accélérer | ↑ / Z / W |
-| Freiner | ↓ / S / Espace |
+| Freiner, reculer | ↓ / S / Espace |
 | Tourner | ← → / Q D / A D |
 | Retry | R |
 | Fantôme (afficher/masquer) | G |
+| Choisir un pseudo | P |
 | Panneau de réglages | T |
+
+## Organisation du dépôt
+
+```
+shared/   Code du jeu commun au client et au serveur (aucune dépendance au navigateur)
+  src/physics.ts      Physique Rapier à pas fixe (60 Hz), reproductible au bit près
+  src/track.ts        Circuit : tracé, murs, obstacles, boosts, checkpoints
+  src/timing.ts       Chrono : portes, checkpoints, splits
+  src/replay.ts       Enregistrement des commandes (3 octets par pas)
+  src/simulate.ts     Déroulement d'un tour pas à pas — LA fonction partagée client/serveur
+  src/version.ts      Empreinte des règles de simulation
+  src/tracks.ts       Circuits connus
+  src/tuning.ts       Paramètres de conduite (valeurs par défaut, bornes)
+  src/car-model.ts    Mesures du modèle 3D : géométrie partagée physique / rendu
+  src/testing/        Pilote automatique pour les tests
+  scripts/drive-test.mts   Tests du code de jeu
+client/   Jeu (Three.js)
+  src/main.ts         Scène, caméra, boucle de jeu, HUD
+  src/game/           Rendu de la voiture et du circuit, fantôme, clavier, réglages, record local
+  src/online/         Appels à l'API, choix du pseudo
+  public/models/      Modèle 3D de la voiture
+server/   API (Fastify + PostgreSQL)
+  src/app.ts          Routes
+  src/validation.ts   Validation d'un tour par rejeu
+  src/store.ts        Requêtes SQL
+  sql/init.sql        Schéma (idempotent, appliqué à chaque démarrage)
+  test/api.test.ts    Tests de l'API sur une vraie base
+```
+
+## Classement en ligne et anti-triche
+
+Au premier lancement, le jeu propose un **pseudo** (3 à 16 caractères). Le serveur renvoie un jeton gardé par le navigateur ; la base n'en stocke que l'empreinte SHA-256. On peut jouer sans pseudo (Échap) et en choisir un plus tard avec **P**.
+
+À chaque tour bouclé, le client envoie l'enregistrement de ses commandes. Le serveur **ne croit pas le temps annoncé** : il rejoue les commandes dans le même moteur, avec le même code (`shared/src/simulate.ts`), et recalcule le temps. Il refuse le tour si :
+
+- les commandes ont été modifiées, ou le tour ne se reproduit pas (raccourci, checkpoint manqué…) ;
+- le temps annoncé diffère du temps recalculé ;
+- le jeu utilise d'autres règles de simulation que le serveur (version différente).
+
+Le classement garde le meilleur tour de chaque joueur. Une validation prend environ 200 ms.
+
+Limite connue, commune aux jeux qui valident par rejeu : un tour dont les commandes sont calculées par un programme reste un vrai tour dans le moteur, et passe.
+
+### Pourquoi le rejeu est exact
+
+Rejouer les mêmes commandes doit redonner **exactement** le même tour, au bit près. Trois règles le garantissent :
+
+1. **Pas fixe** de 1/60 s, et franchissement des portes interpolé à l'intérieur du pas.
+2. **Un monde neuf à chaque tour.** `physics.reset()` reconstruit tout le monde physique : Rapier garde des caches internes (impulsions de contact, état des roues) qu'un simple repositionnement ne vide pas. Le monde neuf est posé pendant un nombre fixe de pas, puis **figé jusqu'à la première commande** : attendre 2 s ou 2 min sur la ligne mène au même état. Sans cela, une tentative ratée suivie d'un retry et d'une attente suffisait à rendre un tour non reproductible.
+3. **Commandes quantifiées avant la physique.** Elles sont stockées sur un octet ; `quantizeInput()` s'applique *avant* de les donner à la physique, sinon le joueur roule avec la valeur exacte et le rejeu avec la valeur arrondie. En boucle ouverte, cet écart minuscule s'amplifie jusqu'à envoyer la voiture dans le mur.
+
+### Empreinte des règles
+
+`shared/src/version.ts` calcule une empreinte des réglages par défaut, de la géométrie de la voiture et du tracé. Dès qu'on modifie l'un d'eux, l'empreinte change : les anciens tours, qui ne sont plus rejouables, sortent du classement, et un client resté sur l'ancienne version est prévenu qu'il doit recharger la page. Le code ne se mesure pas : **après une modification de logique dans `physics.ts`, `timing.ts` ou `replay.ts`, il faut incrémenter `RULES_VERSION`**.
+
+Les tours faits avec le panneau de réglages ouvert et des valeurs modifiées sont **hors classement** : ils ne seraient pas reproductibles avec les règles officielles.
+
+### API
+
+| Méthode | Route | Rôle |
+| --- | --- | --- |
+| `POST` | `/api/players` | Créer un pseudo → `{ id, username, token }` |
+| `GET` | `/api/me` | Vérifier son jeton |
+| `POST` | `/api/runs` | Envoyer un tour `{ replay }` → temps validé, rang, record perso |
+| `GET` | `/api/tracks` | Circuits et empreinte de leurs règles |
+| `GET` | `/api/tracks/:slug/leaderboard` | Meilleur tour de chaque joueur |
+| `GET` | `/api/runs/:id/replay` | Rejeu d'un tour, pour l'afficher en fantôme |
+
+Les routes authentifiées attendent `Authorization: Bearer <jeton>`.
 
 ## Chronométrage
 
-Format : **un tour, départ arrêté**. La voiture démarre sur la ligne, le chrono part à la première commande, et le tour est validé au retour sur la ligne d'arrivée — à condition d'avoir franchi les 3 checkpoints dans l'ordre (les arches bleues, qui verdissent au passage). Le meilleur temps est gardé dans le navigateur ; **R** relance une tentative.
+Un tour, **départ arrêté** : la voiture attend sur la ligne, le chrono part à la première commande, et le tour est validé au retour sur la ligne — à condition d'avoir franchi les 3 checkpoints dans l'ordre (les arches bleues, qui verdissent au passage).
 
-`client/src/game/timing.ts` est pur comme la physique et avance par pas fixes de 1/60 s : il pourra rejouer un enregistrement d'inputs et retrouver exactement le même temps, côté client comme côté serveur pour valider un record. Le franchissement est interpolé **à l'intérieur** du pas, donc le temps ne dépend pas de la vitesse de la machine.
+## Fantôme
 
-## Fantômes
-
-Le meilleur tour est rejouable : on enregistre **les commandes**, pas les positions. C'est léger (3 octets par pas, ~7 ko pour un tour de 30 s) et surtout vérifiable — le serveur pourra rejouer ces commandes dans le même moteur pour valider un temps annoncé.
-
-Le fantôme tourne dans son **propre monde physique**, identique mais séparé : les deux voitures ne se gênent pas et les obstacles renversés par l'une ne dévient pas l'autre. Il repart du même état et rejoue les mêmes commandes, donc il refait le tour à l'identique — vérifié par le test : trajectoire à 0,000 cm près et temps à la milliseconde près sur un tour complet.
-
-**Piège à connaître :** les commandes sont quantifiées sur un octet, et il faut appliquer `quantizeInput()` **avant** de les donner à la physique. Sinon la voiture roule avec la valeur exacte et le fantôme avec la valeur arrondie : l'écart est minuscule, mais le fantôme rejoue en boucle ouverte, sans se corriger, et finit dans le mur au bout de quelques secondes. Au clavier les valeurs sont déjà 0, 1 ou −1 ; à la manette ce sera indispensable.
+Le meilleur tour local est rejoué par une F1 bleue translucide, dans son **propre monde physique** : les deux voitures ne se gênent pas, et les obstacles renversés par l'une ne dévient pas l'autre. L'écart au record s'affiche à chaque checkpoint.
 
 ## Modèle 3D de la voiture
 
 La voiture est le modèle **Low Poly F1** de *SainDeveloper*, récupéré sur [Fab](https://www.fab.com/listings/9f5e580d-e530-470e-8a16-f69dca2c19c6) (gratuit), converti du FBX vers glTF puis optimisé pour le web (textures WebP) : `client/public/models/lowpolyf1.glb`, 537 ko.
 
-`client/src/game/car-model.ts` contient les mesures relevées dans le fichier (centre et rayon de chaque roue, boîte de la coque). La physique **et** le rendu en dérivent, donc les roues affichées tombent exactement sur les roues simulées. Pour changer de modèle, il suffit de refaire ces mesures.
-
-Si le fichier est absent, le jeu reste jouable : des formes simples (caisse et cylindres) le remplacent.
+`shared/src/car-model.ts` contient les mesures relevées dans le fichier (centre et rayon de chaque roue, boîte de la coque). La physique **et** le rendu en dérivent, donc les roues affichées tombent exactement sur les roues simulées. Si le fichier est absent, des formes simples le remplacent.
 
 ## Régler la conduite
 
-Appuie sur **T** en jeu : chaque paramètre (moteur, direction, suspension, drift, boost) est un slider qui agit immédiatement. Les valeurs modifiées sont surlignées et sauvegardées dans le navigateur. « Copier les valeurs » exporte un JSON des changements, à reporter dans `client/src/game/tuning.ts` pour les figer comme nouveaux défauts.
+Appuie sur **T** en jeu : chaque paramètre (moteur, direction, suspension, drift, boost) est un slider qui agit immédiatement. « Copier les valeurs » exporte un JSON des changements, à reporter dans `shared/src/tuning.ts` pour en faire les nouveaux défauts — ce qui change l'empreinte des règles et ouvre un nouveau classement.
 
-Test de conduite sans navigateur (accélération, freinage, virage, drift, stabilité) :
+## Tests
 
 ```bash
-cd client && npm run test:physics
+npm test                       # tout : code de jeu puis API
+npm test -w shared             # conduite, chrono, rejeu exact (sans navigateur ni base)
+npm test -w server             # API sur une vraie base PostgreSQL
 ```
 
-## Structure
+Les tests de l'API **vident** leur base, qui doit donc être dédiée et porter un nom finissant par `_test`. Avec Docker, une fois :
 
+```bash
+docker compose exec db createdb -U timetrial timetrial_test
 ```
-client/src/game/physics.ts   Physique Rapier à pas fixe (60 Hz), sans dépendance au rendu
-client/src/game/timing.ts    Chrono : portes, checkpoints, splits (pur, rejouable)
-client/src/game/replay.ts    Enregistrement et relecture des commandes (format compact)
-client/src/game/ghost.ts     Fantôme : second monde physique piloté par un rejeu
-client/src/game/tuning.ts    Paramètres de conduite réglables (valeurs par défaut, bornes)
-client/src/game/tuning-panel.ts  Panneau de réglages en direct (touche T)
-client/src/game/input.ts     Lecture du clavier
-client/scripts/drive-test.mts  Test de conduite sans navigateur
-client/src/game/car-model.ts Mesures du modèle 3D : géométrie partagée physique / rendu
-client/src/game/car-view.ts  Voiture 3D pilotée par la physique (modèle glTF, formes simples en secours)
-client/public/models/        Modèle 3D de la voiture
-client/src/main.ts           Scène Three.js, caméra, boucle de jeu
-server/src/index.ts          API Fastify (/health, /api/tracks)
-server/sql/init.sql          Schéma de la base
-```
+
+Ailleurs, indique-la avec `TEST_DATABASE_URL`.
 
 ## Prochaines étapes
 
-- Régler le ressenti de conduite : réactivité, suspension, drift, manette
-- Identification par pseudo, envoi des temps et des rejeux au serveur
-- Classement par circuit, et fantôme au choix : son record, le record du circuit, un joueur du classement
-- Validation des temps côté serveur en rejouant les commandes
+- Menu avant le départ pour choisir le fantôme : son record, le record du circuit, un joueur du classement
+- Classement affiché en jeu
+- Vérifier la reproductibilité sous Firefox et Safari (voir ci-dessous) ; au besoin, remplacer `Math.sin`, `atan2` et `hypot` par des versions déterministes
 - Manette (la quantification des commandes est déjà en place)
+- Validation des tours dans un worker, pour ne pas bloquer le serveur pendant ~200 ms
+
+**Reproductibilité entre navigateurs.** Rapier (WebAssembly) est déterministe partout. En revanche, la physique appelle aussi `Math.sin`, `Math.atan2` et `Math.hypot`, que la norme JavaScript laisse approximer à chaque moteur. Chrome, Edge et Node partagent le même moteur (V8) : un tour joué dans Chrome est validé à la milliseconde près (vérifié). Firefox et Safari n'ont pas encore été testés.

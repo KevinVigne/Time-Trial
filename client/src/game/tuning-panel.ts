@@ -1,4 +1,4 @@
-import { TUNING_PARAMS, applyTuning, changedTuning, resetTuning, tuning } from "./tuning";
+import { TUNING_PARAMS, applyTuning, changedTuning, resetTuning, tuning } from "@time-trial/shared/tuning";
 
 const STORAGE_KEY = "time-trial:tuning";
 

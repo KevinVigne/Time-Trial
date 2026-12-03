@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import type { Physics } from "./physics";
-import type { Gate, Obstacle, Sample, Track } from "./track";
-import { leftOf } from "./track";
+import type { Physics } from "@time-trial/shared/physics";
+import type { Gate, Obstacle, Sample, Track } from "@time-trial/shared/track";
+import { leftOf } from "@time-trial/shared/track";
 
 /**
  * Bande de sol entre deux décalages latéraux, le long de la ligne centrale.
@@ -79,12 +79,15 @@ const CHECKPOINT_PASSED = 0x37d67a;
 /** Rendu du circuit : route, vibreurs, murs, boosts, checkpoints, obstacles. */
 export class TrackView {
   readonly group = new THREE.Group();
-  private propMeshes: { mesh: THREE.Mesh; body: Physics["props"][number]["body"] }[] = [];
+  /** Un mesh par obstacle mobile, dans l'ordre de `physics.props`. */
+  private propMeshes: THREE.Mesh[] = [];
+  private physics: Physics;
   private boostTexture: THREE.Texture;
   private checkpointMaterials: THREE.Material[][] = [];
   private checkpointsPassed = -1;
 
   constructor(track: Track, physics: Physics) {
+    this.physics = physics;
     const { samples, width } = track;
     const hw = width / 2;
 
@@ -211,7 +214,7 @@ export class TrackView {
       mesh.receiveShadow = true;
       this.group.add(mesh);
     }
-    for (const { body, obstacle } of physics.props) {
+    for (const { obstacle } of physics.props) {
       const mesh = new THREE.Mesh(
         obstacleGeometry(obstacle),
         new THREE.MeshStandardMaterial({ color: obstacleColor(obstacle), roughness: 0.8 }),
@@ -219,7 +222,7 @@ export class TrackView {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       this.group.add(mesh);
-      this.propMeshes.push({ mesh, body });
+      this.propMeshes.push(mesh);
     }
     this.update(0);
   }
@@ -283,7 +286,11 @@ export class TrackView {
 
   update(dt: number) {
     this.boostTexture.offset.y += dt * 2.5;
-    for (const { mesh, body } of this.propMeshes) {
+    // Les corps physiques sont recréés à chaque reset : on les relit à chaque image.
+    const props = this.physics.props;
+    for (let i = 0; i < this.propMeshes.length; i++) {
+      const mesh = this.propMeshes[i];
+      const body = props[i].body;
       const t = body.translation();
       const r = body.rotation();
       mesh.position.set(t.x, t.y, t.z);
