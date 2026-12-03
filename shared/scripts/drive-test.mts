@@ -77,6 +77,14 @@ drive(p, GO, 180);
 check("puissance plus haute → plus rapide", p.speedKmh() > baseSpeed + 5, `(${baseSpeed.toFixed(0)} → ${p.speedKmh().toFixed(0)} km/h)`);
 resetTuning();
 
+p = await fresh();
+const zStart = p.chassis.translation().z;
+drive(p, { throttle: 0, brake: 1, steer: 0 }, 120);
+const back = zStart - p.chassis.translation().z;
+check("marche arrière", back > 3 && p.speedKmh() > 15, `(${back.toFixed(1)} m en 2 s, ${p.speedKmh().toFixed(0)} km/h)`);
+drive(p, { throttle: 0, brake: 1, steer: 1 }, 60);
+check("marche arrière en braquant", p.speedKmh() > 15, `(${p.speedKmh().toFixed(0)} km/h)`);
+
 // Repères Trackmania 2020, mesurés sur un terrain plat sans murs (les lignes droites
 // du circuit sont trop courtes pour atteindre 300 km/h).
 const openGround = () => createPhysics({ ...track, walls: [], obstacles: [], boostPads: [] });

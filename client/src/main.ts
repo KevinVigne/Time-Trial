@@ -77,7 +77,7 @@ async function main() {
     shownSplits = 0;
   };
   input.onReset = restart;
-  input.onToggleMute = () => audio.toggleMute();
+  hud.soundButton(audio.isEnabled, () => audio.toggle());
   input.onToggleGhost = () => {
     if (director) director.visible = !director.visible;
   };

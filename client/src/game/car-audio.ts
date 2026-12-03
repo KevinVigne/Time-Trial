@@ -9,11 +9,12 @@ import { GEAR_SHIFTS_KMH, type CarInput, type Telemetry } from "@time-trial/shar
  *  - vent : bruit grave qui monte avec la vitesse, renforcé par le boost ;
  *  - choc : courte bouffée de bruit quand la vitesse chute d'un coup (mur, obstacle).
  *
- * Le navigateur n'autorise le son qu'après une action du joueur : il démarre à la
- * première touche ou au premier clic. M coupe ou rétablit le son (mémorisé).
+ * Le son est actif par défaut. Les navigateurs gardent pourtant le contexte audio en
+ * pause tant que le joueur n'a pas cliqué ou appuyé sur une touche : on le relance à
+ * chaque interaction jusqu'à ce qu'il tourne. Le bouton du HUD coupe le son (mémorisé).
  */
 
-const MUTE_KEY = "time-trial:muted";
+const SOUND_KEY = "time-trial:sound";
 /** Haut de chaque rapport (km/h) : le régime y atteint son maximum. */
 const GEAR_TOP = [...GEAR_SHIFTS_KMH, 600];
 const GEAR_BOTTOM = [0, ...GEAR_SHIFTS_KMH];
@@ -50,36 +51,49 @@ interface Nodes {
 
 export class CarAudio {
   private nodes: Nodes | null = null;
-  private muted = localStorage.getItem(MUTE_KEY) === "1";
+  private enabled = localStorage.getItem(SOUND_KEY) !== "off";
   private rpm = 0.2; // 0 à 1, lissé
   private lastSpeed = 0;
   private lastImpact = 0;
 
   constructor() {
-    const start = () => {
+    try {
       this.start();
-      window.removeEventListener("keydown", start);
-      window.removeEventListener("pointerdown", start);
+    } catch (err) {
+      console.warn("Son indisponible :", err);
+    }
+    // Relance le contexte à chaque interaction tant que le navigateur le garde en pause.
+    const unlock = () => {
+      const ctx = this.nodes?.ctx;
+      if (!ctx || ctx.state === "running") {
+        for (const type of ["pointerdown", "keydown", "touchstart"]) window.removeEventListener(type, unlock, true);
+        return;
+      }
+      void ctx.resume();
     };
-    window.addEventListener("keydown", start);
-    window.addEventListener("pointerdown", start);
+    for (const type of ["pointerdown", "keydown", "touchstart"]) window.addEventListener(type, unlock, true);
   }
 
-  get isMuted() {
-    return this.muted;
+  get isEnabled() {
+    return this.enabled;
   }
 
-  toggleMute() {
-    this.muted = !this.muted;
-    localStorage.setItem(MUTE_KEY, this.muted ? "1" : "0");
-    if (this.nodes) this.nodes.master.gain.setTargetAtTime(this.muted ? 0 : 1, this.nodes.ctx.currentTime, 0.05);
+  /** Active ou coupe le son ; renvoie le nouvel état. */
+  toggle() {
+    this.enabled = !this.enabled;
+    localStorage.setItem(SOUND_KEY, this.enabled ? "on" : "off");
+    if (this.nodes) {
+      const { ctx, master } = this.nodes;
+      master.gain.setTargetAtTime(this.enabled ? 1 : 0, ctx.currentTime, 0.05);
+      if (this.enabled) void ctx.resume();
+    }
+    return this.enabled;
   }
 
   private start() {
-    if (this.nodes) return;
     const ctx = new AudioContext();
     const master = ctx.createGain();
-    master.gain.value = this.muted ? 0 : 1;
+    master.gain.value = this.enabled ? 1 : 0;
     const comp = ctx.createDynamicsCompressor();
     master.connect(comp).connect(ctx.destination);
 

@@ -43,12 +43,12 @@ Le client seul suffit pour conduire : sans serveur, les temps restent locaux.
 | Fantôme (afficher/masquer) | G |
 | Choisir un pseudo | P |
 | Panneau de réglages | T |
-| Couper / rétablir le son | M |
+| Couper / rétablir le son | bouton « Son » en haut à gauche |
 | Drifter (au-dessus de ~185 km/h) | braquer, puis taper le frein ; garder le braquage |
 
 ## Son et traces de pneus
 
-**Son** (`client/src/game/car-audio.ts`) : entièrement synthétisé avec Web Audio, aucun fichier audio. Moteur à trois oscillateurs saturés dont le régime suit les rapports, crissement des pneus en drift et au freinage, vent qui monte avec la vitesse, choc contre les murs. Il démarre à la première touche (règle des navigateurs) ; **M** le coupe.
+**Son** (`client/src/game/car-audio.ts`) : entièrement synthétisé avec Web Audio, aucun fichier audio. Moteur à trois oscillateurs saturés dont le régime suit les rapports, crissement des pneus en drift et au freinage, vent qui monte avec la vitesse, choc contre les murs. Il est actif par défaut (les navigateurs attendent tout de même un premier clic ou une première touche) ; le bouton « Son » en haut à gauche le coupe.
 
 **Traces de pneus** (`client/src/game/skid-marks.ts`) : les roues arrière marquent l'asphalte en drift et en dérapage, les quatre au freinage appuyé. Une seule géométrie en anneau (3 000 segments, un appel de dessin) ; les plus anciennes sont réécrites, tout s'efface au retry. Purement visuel : la physique et le classement ne changent pas.
 

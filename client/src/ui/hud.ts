@@ -96,7 +96,7 @@ export class Hud {
     this.gear = el("span", "hud-gear", speed);
 
     this.keys = el("div", "pill hud-keys", root);
-    this.keys.textContent = "R recommencer · G fantôme · P pseudo · M son · T réglages";
+    this.keys.textContent = "R recommencer · G fantôme · P pseudo · T réglages";
   }
 
   /** Écrit un texte seulement s'il a changé : le HUD est mis à jour à chaque image. */
@@ -162,6 +162,22 @@ export class Hud {
 
     // Sur la ligne, le menu des fantômes occupe le coin bas gauche.
     this.show(this.keys, s.phase !== "ready");
+  }
+
+  /** Bouton son en haut à gauche ; `onToggle` renvoie le nouvel état. */
+  soundButton(on: boolean, onToggle: () => boolean) {
+    const button = el("button", "panel hud-sound", this.root);
+    button.type = "button";
+    button.tabIndex = -1; // jamais le focus : Espace (frein) ne doit pas le recliquer
+    const render = (state: boolean) => {
+      button.textContent = state ? "🔊 Son" : "🔇 Son coupé";
+      button.setAttribute("aria-pressed", String(!state));
+      button.title = state ? "Couper le son" : "Activer le son";
+      button.classList.toggle("off", !state);
+    };
+    render(on);
+    button.addEventListener("mousedown", (e) => e.preventDefault()); // pas de focus au clic
+    button.addEventListener("click", () => render(onToggle()));
   }
 
   /** Erreur fatale au démarrage : un seul message lisible. */
