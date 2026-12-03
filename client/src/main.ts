@@ -12,10 +12,12 @@ import { DEFAULT_TRACK, getTrackInfo } from "@time-trial/shared/tracks";
 import { changedTuning } from "@time-trial/shared/tuning";
 import { physicsVersion } from "@time-trial/shared/version";
 import { loadBest, saveBest, type BestRun } from "./game/best-run";
+import { CarAudio } from "./game/car-audio";
 import { CarView } from "./game/car-view";
 import { GhostDirector } from "./game/ghost-director";
 import { createStage } from "./game/stage";
 import { KeyboardInput } from "./game/input";
+import { SkidMarks } from "./game/skid-marks";
 import { TrackView } from "./game/track-view";
 import { createTuningPanel, loadSavedTuning } from "./game/tuning-panel";
 import { Api, ApiError, loadSession, saveSession, type RunResult, type Session } from "./online/api";
@@ -57,6 +59,9 @@ async function main() {
   let splitUntil = 0;
   let shownSplits = 0;
   let director: GhostDirector | null = null; // choix et affichage du fantôme, créé avec la scène
+  const skids = new SkidMarks();
+  const audio = new CarAudio();
+  let lastCommand = quantizeInput({ throttle: 0, brake: 0, steer: 0 });
 
   const restart = () => {
     attempt++;
@@ -64,12 +69,15 @@ async function main() {
     timer.reset();
     recorder.reset();
     director?.restart();
+    skids.clear();
+    audio.reset();
     result = "";
     onlineMessage = "";
     split = null;
     shownSplits = 0;
   };
   input.onReset = restart;
+  input.onToggleMute = () => audio.toggleMute();
   input.onToggleGhost = () => {
     if (director) director.visible = !director.visible;
   };
@@ -138,6 +146,8 @@ async function main() {
   const trackView = new TrackView(track, physics);
   scene.add(trackView.group);
 
+  scene.add(skids.mesh);
+
   const car = new CarView(physics);
   scene.add(car.group);
   // Le modèle arrive en arrière-plan : le jeu est jouable avec les formes simples en attendant.
@@ -201,7 +211,9 @@ async function main() {
       if (stepRun(physics, timer, command)) {
         recorder.record(command);
         director?.step();
+        skids.record(physics, command);
       }
+      lastCommand = command;
       acc -= STEP;
     }
 
@@ -238,6 +250,8 @@ async function main() {
       }
     }
     car.update();
+    skids.update();
+    audio.update(physics.telemetry(), lastCommand, dt);
     director?.update(run.phase === "ready");
     trackView.setCheckpointsPassed(run.checkpointsPassed);
     trackView.update(dt);
