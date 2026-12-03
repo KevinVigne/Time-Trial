@@ -27,6 +27,11 @@ export interface RunState {
   lastRunMs: number | null;
 }
 
+/** Aucune commande : la voiture attend sur la ligne, le chrono ne part pas. */
+export function isIdleInput(input: CarInput): boolean {
+  return input.throttle <= 0 && input.brake <= 0 && input.steer === 0;
+}
+
 /** Position du point (x, z) par rapport au plan d'une porte. */
 function gateCoords(gate: Gate, x: number, z: number) {
   const f = forwardOf(gate.yaw);
@@ -68,9 +73,9 @@ export function formatTime(ms: number | null): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
 }
 
-/** Écart signé par rapport à une référence : `+1.234` ou `-0.512`. */
+/** Écart signé par rapport à une référence : `+1.234` ou `−0.512`. */
 export function formatDelta(ms: number): string {
-  const sign = ms >= 0 ? "+" : "-";
+  const sign = ms >= 0 ? "+" : "−"; // vrai signe moins (U+2212), de même largeur que le +
   return `${sign}${(Math.abs(ms) / 1000).toFixed(3)}`;
 }
 
@@ -106,7 +111,7 @@ export class RunTimer {
     const stepMs = STEP * 1000;
 
     // Départ arrêté : le chrono part à la première commande du joueur.
-    if (this.phase === "ready" && (input.throttle > 0 || input.brake > 0 || input.steer !== 0)) {
+    if (this.phase === "ready" && !isIdleInput(input)) {
       this.phase = "running";
     }
 

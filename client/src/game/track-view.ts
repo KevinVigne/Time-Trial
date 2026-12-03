@@ -1,7 +1,14 @@
 import * as THREE from "three";
-import type { Physics } from "./physics";
-import type { Gate, Obstacle, Sample, Track } from "./track";
-import { leftOf } from "./track";
+import type { Physics } from "@time-trial/shared/physics";
+import type { Gate, Obstacle, Sample, Track } from "@time-trial/shared/track";
+import { leftOf } from "@time-trial/shared/track";
+import { DECOR, GAME, LIGHT } from "./art";
+
+const css = (hex: number) => `#${hex.toString(16).padStart(6, "0")}`;
+const CHECKER_DARK = css(GAME.checkerDark);
+const CHECKER_LIGHT = css(GAME.kerbCream);
+const BOOST_GROUND = "#2b2a30";
+const BOOST_CHEVRON = css(GAME.signalYellow);
 
 /**
  * Bande de sol entre deux décalages latéraux, le long de la ligne centrale.
@@ -66,38 +73,47 @@ function obstacleGeometry(o: Obstacle): THREE.BufferGeometry {
   }
 }
 
+/**
+ * Couleur d'un obstacle (DA) : ce qui peut bouger est vif (cônes jaune signal, caisses
+ * ocre), ce qui est fixe appartient au décor (béton crème).
+ */
 function obstacleColor(o: Obstacle): number {
-  if (o.shape.type === "cone") return 0xff7a1a;
-  if (o.shape.type === "cylinder") return 0xf2c230;
-  return o.dynamic ? 0xb07a45 : 0x8a8f98;
+  if (!o.dynamic) return DECOR.concrete;
+  return o.shape.type === "cone" ? GAME.signalYellow : DECOR.rock;
 }
 
-const CHECKPOINT_PENDING = 0x3aa0ff;
+// Checkpoint à franchir : la seule touche turquoise de la piste. Franchi : il s'éteint.
+const CHECKPOINT_PENDING = GAME.checkpoint;
 const GATE_HEIGHT = 5;
-const CHECKPOINT_PASSED = 0x37d67a;
+const CHECKPOINT_PASSED = GAME.checkpointPassed;
+/** L'arche d'arrivée est plus haute que les checkpoints : on la repère de loin. */
+const FINISH_HEIGHT = 6.5;
 
 /** Rendu du circuit : route, vibreurs, murs, boosts, checkpoints, obstacles. */
 export class TrackView {
   readonly group = new THREE.Group();
-  private propMeshes: { mesh: THREE.Mesh; body: Physics["props"][number]["body"] }[] = [];
+  /** Un mesh par obstacle mobile, dans l'ordre de `physics.props`. */
+  private propMeshes: THREE.Mesh[] = [];
+  private physics: Physics;
   private boostTexture: THREE.Texture;
   private checkpointMaterials: THREE.Material[][] = [];
   private checkpointsPassed = -1;
 
   constructor(track: Track, physics: Physics) {
+    this.physics = physics;
     const { samples, width } = track;
     const hw = width / 2;
 
     // Route
     const road = new THREE.Mesh(
       strip(samples, hw, -hw, 0.03),
-      new THREE.MeshStandardMaterial({ color: 0x3a3d44, roughness: 0.95 }),
+      new THREE.MeshStandardMaterial({ color: DECOR.asphalt, roughness: 0.95 }),
     );
     road.receiveShadow = true;
     this.group.add(road);
 
     // Lignes de bord blanches
-    const lineMat = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.8 });
+    const lineMat = new THREE.MeshStandardMaterial({ color: DECOR.paint, roughness: 0.8 });
     for (const side of [1, -1]) {
       const line = new THREE.Mesh(strip(samples, side * (hw - 0.4), side * (hw - 0.65), 0.04), lineMat);
       line.receiveShadow = true;
@@ -110,9 +126,9 @@ export class TrackView {
     );
     this.group.add(dash);
 
-    // Vibreurs rouge/blanc dans les virages
-    const red = new THREE.Color(0xd62828);
-    const white = new THREE.Color(0xf5f5f5);
+    // Vibreurs rouge/crème dans les virages
+    const red = new THREE.Color(GAME.kerbRed);
+    const white = new THREE.Color(GAME.kerbCream);
     const kerbMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 });
     for (const side of [1, -1]) {
       const kerb = new THREE.Mesh(
@@ -134,7 +150,7 @@ export class TrackView {
     const checker = canvasTexture(256, 32, (ctx) => {
       for (let x = 0; x < 16; x++)
         for (let y = 0; y < 2; y++) {
-          ctx.fillStyle = (x + y) % 2 ? "#111" : "#fff";
+          ctx.fillStyle = (x + y) % 2 ? CHECKER_DARK : CHECKER_LIGHT;
           ctx.fillRect(x * 16, y * 16, 16, 16);
         }
     });
@@ -145,11 +161,12 @@ export class TrackView {
     start.rotation.y = track.finishLine.yaw;
     start.receiveShadow = true;
     this.group.add(start);
+    this.addFinishArch(track.finishLine, checker);
 
     // Checkpoints : une bande au sol entre deux poteaux, qui verdissent au passage.
     for (const gate of track.checkpoints) this.addCheckpoint(gate);
 
-    // Murs (instanciés) : rouge/blanc dans les virages, béton en ligne droite
+    // Murs (instanciés) : rouge/crème dans les virages, béton crème en ligne droite
     const wallMesh = new THREE.InstancedMesh(
       new THREE.BoxGeometry(1, 1, 1),
       new THREE.MeshStandardMaterial({ roughness: 0.8 }),
@@ -158,7 +175,7 @@ export class TrackView {
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0);
-    const concrete = new THREE.Color(0xc9ccd1);
+    const concrete = new THREE.Color(DECOR.concrete);
     track.walls.forEach((w, i) => {
       q.setFromAxisAngle(up, w.yaw);
       m.compose(
@@ -173,11 +190,11 @@ export class TrackView {
     wallMesh.receiveShadow = true;
     this.group.add(wallMesh);
 
-    // Boosts : chevrons lumineux qui défilent vers l'avant
+    // Boosts : chevrons jaune signal qui défilent vers l'avant
     this.boostTexture = canvasTexture(64, 64, (ctx) => {
-      ctx.fillStyle = "#0a6f8f";
+      ctx.fillStyle = BOOST_GROUND;
       ctx.fillRect(0, 0, 64, 64);
-      ctx.strokeStyle = "#7ff6ff";
+      ctx.strokeStyle = BOOST_CHEVRON;
       ctx.lineWidth = 9;
       ctx.lineCap = "round";
       ctx.beginPath(); // chevron pointant vers le bas du canvas = vers l'avant de la piste
@@ -187,7 +204,8 @@ export class TrackView {
       ctx.stroke();
     });
     this.boostTexture.wrapS = this.boostTexture.wrapT = THREE.RepeatWrapping;
-    const boostMat = new THREE.MeshBasicMaterial({ map: this.boostTexture });
+    // Sans tone mapping : un signal garde exactement sa couleur, même en plein soleil.
+    const boostMat = new THREE.MeshBasicMaterial({ map: this.boostTexture, toneMapped: false });
     for (const p of track.boostPads) {
       const geo = new THREE.PlaneGeometry(p.halfWidth * 2, p.halfLength * 2);
       geo.rotateX(-Math.PI / 2);
@@ -211,7 +229,7 @@ export class TrackView {
       mesh.receiveShadow = true;
       this.group.add(mesh);
     }
-    for (const { body, obstacle } of physics.props) {
+    for (const { obstacle } of physics.props) {
       const mesh = new THREE.Mesh(
         obstacleGeometry(obstacle),
         new THREE.MeshStandardMaterial({ color: obstacleColor(obstacle), roughness: 0.8 }),
@@ -219,7 +237,7 @@ export class TrackView {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       this.group.add(mesh);
-      this.propMeshes.push({ mesh, body });
+      this.propMeshes.push(mesh);
     }
     this.update(0);
   }
@@ -229,14 +247,15 @@ export class TrackView {
     const bandMat = new THREE.MeshBasicMaterial({
       color: CHECKPOINT_PENDING,
       transparent: true,
-      opacity: 0.4,
+      opacity: 0.45,
       depthWrite: false,
+      toneMapped: false, // signal : couleur exacte
     });
     const frameMat = new THREE.MeshStandardMaterial({
       color: CHECKPOINT_PENDING,
       roughness: 0.4,
       emissive: new THREE.Color(CHECKPOINT_PENDING),
-      emissiveIntensity: 0.35,
+      emissiveIntensity: LIGHT.signalGlow, // vif même à l'ombre
     });
 
     const bandGeo = new THREE.PlaneGeometry(gate.halfWidth * 2, 2);
@@ -267,23 +286,59 @@ export class TrackView {
     this.checkpointMaterials.push([bandMat, frameMat]);
   }
 
-  /** Colore en vert les checkpoints déjà franchis pendant le tour en cours. */
+  /** Les checkpoints franchis s'éteignent : turquoise = encore à faire. */
   setCheckpointsPassed(count: number) {
     if (count === this.checkpointsPassed) return;
     this.checkpointsPassed = count;
     this.checkpointMaterials.forEach((mats, i) => {
-      const color = i < count ? CHECKPOINT_PASSED : CHECKPOINT_PENDING;
+      const passed = i < count;
       for (const m of mats) {
         const mat = m as THREE.MeshStandardMaterial;
-        mat.color.setHex(color);
-        if (mat.emissive) mat.emissive.setHex(color);
+        mat.color.setHex(passed ? CHECKPOINT_PASSED : CHECKPOINT_PENDING);
+        if (mat.emissive) mat.emissiveIntensity = passed ? 0 : LIGHT.signalGlow;
+        if (mat instanceof THREE.MeshBasicMaterial) mat.opacity = passed ? 0.25 : 0.45;
       }
     });
   }
 
+  /** Arche d'arrivée : béton crème, plus haute que les checkpoints, bandeau en damier. */
+  private addFinishArch(gate: Gate, checker: THREE.Texture) {
+    const concrete = new THREE.MeshStandardMaterial({ color: DECOR.concrete, roughness: 0.8 });
+    const arch = new THREE.Group();
+    arch.position.set(gate.x, 0, gate.z);
+    arch.rotation.y = gate.yaw;
+    const span = gate.halfWidth * 2;
+    for (const side of [1, -1]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.8, FINISH_HEIGHT, 0.8), concrete);
+      post.position.set((gate.halfWidth + 0.4) * side, FINISH_HEIGHT / 2, 0);
+      post.castShadow = true;
+      arch.add(post);
+    }
+    const bannerTex = checker.clone();
+    bannerTex.wrapS = THREE.RepeatWrapping;
+    bannerTex.repeat.set(1, 1);
+    bannerTex.needsUpdate = true;
+    const banner = new THREE.Mesh(new THREE.BoxGeometry(span + 1.6, 1.1, 0.4), [
+      concrete,
+      concrete,
+      concrete,
+      concrete,
+      new THREE.MeshStandardMaterial({ map: bannerTex, roughness: 0.8 }),
+      new THREE.MeshStandardMaterial({ map: bannerTex, roughness: 0.8 }),
+    ]);
+    banner.position.set(0, FINISH_HEIGHT - 0.55, 0);
+    banner.castShadow = true;
+    arch.add(banner);
+    this.group.add(arch);
+  }
+
   update(dt: number) {
     this.boostTexture.offset.y += dt * 2.5;
-    for (const { mesh, body } of this.propMeshes) {
+    // Les corps physiques sont recréés à chaque reset : on les relit à chaque image.
+    const props = this.physics.props;
+    for (let i = 0; i < this.propMeshes.length; i++) {
+      const mesh = this.propMeshes[i];
+      const body = props[i].body;
       const t = body.translation();
       const r = body.rotation();
       mesh.position.set(t.x, t.y, t.z);

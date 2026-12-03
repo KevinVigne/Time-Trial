@@ -1,0 +1,89 @@
+/**
+ * Paramètres de conduite réglables en direct (panneau T dans le jeu).
+ * Ce module n'importe rien du DOM : la physique peut l'utiliser en test sans navigateur.
+ *
+ * Les valeurs par défaut imitent la voiture Stadium de Trackmania 2020. Nadeo n'a jamais
+ * publié sa physique : on reproduit ce que la communauté a mesuré (rapports de boîte à
+ * 102 / 162 / 235 / 342 km/h, pas de glisse sur route en dessous d'environ 600 km/h,
+ * drift au frein au-dessus d'environ 180-190 km/h, drift qui ne coûte pas de vitesse).
+ * La gravité et les courbes d'accélération et de braquage sont des estimations.
+ */
+
+export interface TuningParam {
+  key: string;
+  label: string;
+  group: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number; // valeur par défaut
+}
+
+const PARAMS = [
+  // Moteur et freins
+  { key: "power", label: "Puissance moteur (×)", group: "Moteur", min: 0.3, max: 3, step: 0.05, value: 1 },
+  { key: "shiftTime", label: "Pause au passage de rapport (s)", group: "Moteur", min: 0, max: 0.5, step: 0.01, value: 0.1 },
+  { key: "brakeDecel", label: "Freinage (m/s²)", group: "Moteur", min: 5, max: 60, step: 1, value: 22 },
+  { key: "coastDecel", label: "Frein moteur au lâcher (m/s²)", group: "Moteur", min: 0, max: 10, step: 0.1, value: 1.2 },
+  { key: "reverseAccel", label: "Accélération en marche arrière (m/s²)", group: "Moteur", min: 1, max: 30, step: 0.5, value: 9 },
+  { key: "reverseMaxKmh", label: "Vitesse max en marche arrière (km/h)", group: "Moteur", min: 10, max: 200, step: 5, value: 90 },
+  { key: "boostAccel", label: "Accélération boost (m/s²)", group: "Moteur", min: 0, max: 60, step: 1, value: 18 },
+  { key: "boostDuration", label: "Durée du boost (s)", group: "Moteur", min: 0.2, max: 4, step: 0.1, value: 1 },
+
+  // Direction et adhérence
+  { key: "turnRadius", label: "Rayon de virage (×)", group: "Direction", min: 0.4, max: 2.5, step: 0.05, value: 1 },
+  { key: "yawResponse", label: "Réactivité du lacet (1/s)", group: "Direction", min: 2, max: 60, step: 1, value: 20 },
+  { key: "gripAccel", label: "Adhérence latérale max (m/s²)", group: "Direction", min: 20, max: 300, step: 5, value: 120 },
+
+  // Châssis
+  { key: "gravity", label: "Gravité (m/s²)", group: "Châssis", min: 5, max: 40, step: 0.5, value: 15 },
+  { key: "suspStiffness", label: "Raideur suspension", group: "Châssis", min: 5, max: 150, step: 1, value: 45 },
+  { key: "suspCompression", label: "Amortissement (compression)", group: "Châssis", min: 0.5, max: 10, step: 0.1, value: 3 },
+  { key: "suspRelaxation", label: "Amortissement (détente)", group: "Châssis", min: 0.5, max: 10, step: 0.1, value: 3.5 },
+  { key: "suspTravel", label: "Débattement max (m)", group: "Châssis", min: 0.05, max: 0.6, step: 0.01, value: 0.3 },
+  { key: "airAngularDamping", label: "Amortissement de rotation en l'air", group: "Châssis", min: 0, max: 5, step: 0.05, value: 1 },
+
+  // Drift
+  { key: "driftMinKmh", label: "Vitesse min pour drifter (km/h)", group: "Drift", min: 50, max: 400, step: 5, value: 185 },
+  { key: "driftExitKmh", label: "Vitesse de sortie (km/h)", group: "Drift", min: 20, max: 300, step: 5, value: 110 },
+  { key: "driftSteerMin", label: "Braquage requis (fraction)", group: "Drift", min: 0.1, max: 1, step: 0.05, value: 0.5 },
+  { key: "driftAngleDeg", label: "Angle de drift (°)", group: "Drift", min: 5, max: 80, step: 1, value: 32 },
+  { key: "driftAngleRate", label: "Vitesse de mise en travers (°/s)", group: "Drift", min: 20, max: 600, step: 10, value: 180 },
+  { key: "driftTurn", label: "Virage plus serré en drift (×)", group: "Drift", min: 0.8, max: 2.5, step: 0.05, value: 1.3 },
+  { key: "driftDrag", label: "Perte de vitesse en drift (m/s²)", group: "Drift", min: 0, max: 20, step: 0.5, value: 2.5 },
+  { key: "driftBrakeFactor", label: "Frein pendant le drift", group: "Drift", min: 0, max: 1, step: 0.05, value: 0.3 },
+  { key: "driftReleaseTime", label: "Délai de sortie sans braquage (s)", group: "Drift", min: 0, max: 1, step: 0.05, value: 0.12 },
+] as const satisfies readonly TuningParam[];
+
+export type TuningKey = (typeof PARAMS)[number]["key"];
+export type Tuning = Record<TuningKey, number>;
+
+export const TUNING_PARAMS: readonly TuningParam[] = PARAMS;
+
+export function defaultTuning(): Tuning {
+  return Object.fromEntries(PARAMS.map((p) => [p.key, p.value])) as Tuning;
+}
+
+/** Instance partagée : la physique la lit à chaque pas, le panneau la modifie. */
+export const tuning: Tuning = defaultTuning();
+
+export function resetTuning() {
+  Object.assign(tuning, defaultTuning());
+}
+
+/** Applique des valeurs partielles (ex. depuis localStorage), en ignorant l'inconnu et les valeurs invalides. */
+export function applyTuning(values: Partial<Record<string, unknown>>) {
+  for (const p of PARAMS) {
+    const v = values[p.key];
+    if (typeof v === "number" && Number.isFinite(v)) {
+      tuning[p.key] = Math.min(p.max, Math.max(p.min, v));
+    }
+  }
+}
+
+/** Seules les valeurs modifiées par rapport aux défauts. */
+export function changedTuning(): Partial<Tuning> {
+  const out: Partial<Tuning> = {};
+  for (const p of PARAMS) if (tuning[p.key] !== p.value) out[p.key] = tuning[p.key];
+  return out;
+}

@@ -1,132 +1,139 @@
+import "@fontsource/inter/400.css";
+import "@fontsource/inter/500.css";
+import "@fontsource/inter/600.css";
+import "@fontsource/barlow-condensed/700-italic.css";
+import "./ui/theme.css";
 import * as THREE from "three";
-import { createPhysics, STEP } from "./game/physics";
-import { KeyboardInput } from "./game/input";
+import { STEP, createPhysics } from "@time-trial/shared/physics";
+import { ReplayRecorder, quantizeInput, type Replay } from "@time-trial/shared/replay";
+import { stepRun } from "@time-trial/shared/simulate";
+import { RunTimer, formatDelta, formatTime } from "@time-trial/shared/timing";
+import { DEFAULT_TRACK, getTrackInfo } from "@time-trial/shared/tracks";
+import { changedTuning } from "@time-trial/shared/tuning";
+import { physicsVersion } from "@time-trial/shared/version";
+import { loadBest, saveBest, type BestRun } from "./game/best-run";
 import { CarView } from "./game/car-view";
-import { createTestTrack } from "./game/track";
+import { GhostDirector } from "./game/ghost-director";
+import { createStage } from "./game/stage";
+import { KeyboardInput } from "./game/input";
 import { TrackView } from "./game/track-view";
 import { createTuningPanel, loadSavedTuning } from "./game/tuning-panel";
-import { RunTimer, formatDelta, formatTime } from "./game/timing";
-import { ReplayRecorder, isReplay, quantizeInput, type Replay } from "./game/replay";
-import { Ghost } from "./game/ghost";
+import { Api, ApiError, loadSession, saveSession, type RunResult, type Session } from "./online/api";
+import { choosePseudo } from "./online/pseudo-dialog";
+import { Hud } from "./ui/hud";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
-const TRACK_SLUG = "first-steps";
-const BEST_KEY = `time-trial:best:${TRACK_SLUG}`;
+const TRACK_SLUG = DEFAULT_TRACK;
 
-/** Meilleur tour enregistré localement : temps, splits et commandes à rejouer. */
-interface BestRun {
-  timeMs: number;
-  splits: number[];
-  replay: Replay | null;
-}
+const hud = new Hud(document.getElementById("hud") as HTMLDivElement);
 
-function loadBest(): BestRun | null {
-  try {
-    const raw = localStorage.getItem(BEST_KEY);
-    if (raw === null) return null;
-    const value: unknown = JSON.parse(raw);
-    // Ancien format : un simple nombre de millisecondes, sans enregistrement.
-    if (typeof value === "number") {
-      return Number.isFinite(value) && value > 0 ? { timeMs: value, splits: [], replay: null } : null;
-    }
-    const run = value as BestRun;
-    if (!run || typeof run !== "object" || !Number.isFinite(run.timeMs) || run.timeMs <= 0) return null;
-    return {
-      timeMs: run.timeMs,
-      splits: Array.isArray(run.splits) ? run.splits.filter((v) => Number.isFinite(v)) : [],
-      replay: isReplay(run.replay) ? run.replay : null,
-    };
-  } catch {
-    return null;
-  }
-}
+/** Rang lisible : 1er, 2e, 3e… */
+const ordinal = (n: number) => (n === 1 ? "1er" : `${n}e`);
 
-function saveBest(run: BestRun) {
-  try {
-    localStorage.setItem(BEST_KEY, JSON.stringify(run));
-  } catch {
-    /* stockage plein ou indisponible : on garde le record en mémoire */
-  }
-}
-
-const hud = document.getElementById("hud") as HTMLDivElement;
-
-/** Dit si l'API répond, pour l'afficher dans le HUD. */
-async function checkApi(): Promise<string> {
-  try {
-    const res = await fetch(`${API_URL}/health`);
-    return res.ok ? "en ligne" : `erreur ${res.status}`;
-  } catch {
-    return "hors ligne";
-  }
+function describeResult(r: RunResult): string {
+  const place = `${ordinal(r.rank)} / ${r.players}`;
+  if (r.personalBest && r.previousBestMs === null) return `Classement : ${place} · premier temps en ligne !`;
+  if (r.personalBest) return `Classement : ${place} · record perso ${formatDelta(r.timeMs - r.previousBestMs!)}`;
+  return `Classement : ${place} · ton record en ligne : ${formatTime(r.bestMs)}`;
 }
 
 async function main() {
   loadSavedTuning();
   createTuningPanel();
-  const track = createTestTrack();
+  const track = getTrackInfo(TRACK_SLUG)!.create();
   const physics = await createPhysics(track);
+  const rules = physicsVersion(track);
   const input = new KeyboardInput();
   const timer = new RunTimer(track);
   const recorder = new ReplayRecorder();
-  let best = loadBest();
+  const api = new Api(API_URL);
+  let session: Session | null = loadSession();
+  let apiOnline: boolean | null = null; // null : pas encore vérifié
+  let best: BestRun | null = loadBest(TRACK_SLUG, rules);
   let result = ""; // message affiché à l'arrivée
-  let splitMessage = ""; // écart au record, affiché quelques secondes après un checkpoint
+  let onlineMessage = ""; // résultat de l'envoi au serveur
+  let attempt = 0; // numéro de tentative : ignore les réponses d'une tentative abandonnée
+  let split: { ms: number; against: string } | null = null; // écart affiché après un checkpoint
   let splitUntil = 0;
   let shownSplits = 0;
-  let ghost: Ghost | null = null;
-  let ghostVisible = true;
+  let director: GhostDirector | null = null; // choix et affichage du fantôme, créé avec la scène
 
   const restart = () => {
+    attempt++;
     physics.reset();
     timer.reset();
     recorder.reset();
-    ghost?.restart();
+    director?.restart();
     result = "";
-    splitMessage = "";
+    onlineMessage = "";
+    split = null;
     shownSplits = 0;
   };
   input.onReset = restart;
   input.onToggleGhost = () => {
-    ghostVisible = !ghostVisible;
+    if (director) director.visible = !director.visible;
   };
+  input.onDigit = (digit) => {
+    if (timer.state.phase === "ready") director?.selectDigit(digit);
+  };
+  const askPseudo = async () => {
+    const chosen = await choosePseudo(api);
+    if (chosen) {
+      session = chosen;
+      saveSession(chosen);
+      apiOnline = true;
+    }
+  };
+  input.onChoosePseudo = () => void askPseudo();
 
-  // --- Rendu ---
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.shadowMap.enabled = true;
+  // Au démarrage : on vérifie la session gardée, ou on propose un pseudo si le serveur répond.
+  void (async () => {
+    apiOnline = await api.health();
+    if (!apiOnline) return;
+    if (session) {
+      try {
+        await api.me(session.token);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          session = null; // base remise à zéro côté serveur : il faut un nouveau pseudo
+          saveSession(null);
+        }
+      }
+    }
+    if (!session) await askPseudo();
+  })();
+
+  /** Envoie un tour bouclé au serveur, qui le rejoue avant de le classer. */
+  async function submit(replay: Replay) {
+    if (!session) {
+      onlineMessage = "Tour non envoyé : choisis un pseudo (P) pour entrer au classement";
+      return;
+    }
+    const sentFor = attempt;
+    onlineMessage = "Vérification par le serveur…";
+    try {
+      const res = await api.submitRun(session.token, replay);
+      if (sentFor === attempt) onlineMessage = describeResult(res);
+      director?.boardChanged();
+      apiOnline = true;
+    } catch (err) {
+      if (sentFor !== attempt) return;
+      if (err instanceof ApiError && err.status === 0) {
+        apiOnline = false;
+        onlineMessage = "Serveur injoignable : tour non envoyé";
+      } else if (err instanceof ApiError && err.status === 401) {
+        session = null;
+        saveSession(null);
+        onlineMessage = "Pseudo inconnu du serveur : choisis-en un (P)";
+      } else {
+        onlineMessage = `Tour refusé : ${err instanceof Error ? err.message : "erreur inattendue"}`;
+      }
+    }
+  }
+
+  // --- Rendu : direction artistique « Heure dorée » (game/art.ts, game/stage.ts) ---
+  const { renderer, scene, camera, ...stage } = createStage(track, window.innerWidth, window.innerHeight);
   document.body.appendChild(renderer.domElement);
-
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x87b8e8);
-  scene.fog = new THREE.Fog(0x87b8e8, 80, 400);
-
-  const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
-
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 0.9));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.8);
-  sun.position.set(40, 80, 20);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -60;
-  sun.shadow.camera.right = 60;
-  sun.shadow.camera.top = 60;
-  sun.shadow.camera.bottom = -60;
-  scene.add(sun);
-  scene.add(sun.target);
-
-  // Sol + grille pour percevoir la vitesse
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(1000, 1000),
-    new THREE.MeshStandardMaterial({ color: 0x4a6b4f, roughness: 1 }),
-  );
-  ground.rotation.x = -Math.PI / 2;
-  ground.receiveShadow = true;
-  scene.add(ground);
-  const grid = new THREE.GridHelper(1000, 200, 0x2f4a35, 0x3b5a41);
-  grid.position.y = 0.01;
-  scene.add(grid);
 
   const trackView = new TrackView(track, physics);
   scene.add(trackView.group);
@@ -136,21 +143,18 @@ async function main() {
   // Le modèle arrive en arrière-plan : le jeu est jouable avec les formes simples en attendant.
   void car.loadModel();
 
-  /** Prépare le fantôme (second monde physique) et lui donne le tour à rejouer. */
-  async function loadGhost(replay: Replay) {
-    if (!ghost) {
-      ghost = await Ghost.create(track);
-      scene.add(ghost.view.group);
-    }
-    ghost.setReplay(replay);
-  }
-  if (best?.replay) void loadGhost(best.replay);
-
-  window.addEventListener("resize", () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
+  director = new GhostDirector({
+    api,
+    track,
+    trackSlug: TRACK_SLUG,
+    rules,
+    scene,
+    localBest: () => best,
+    username: () => session?.username ?? null,
   });
+  void director.start();
+
+  window.addEventListener("resize", () => stage.resize(window.innerWidth, window.innerHeight));
 
   // --- Caméra de poursuite ---
   // Elle suit un cap lissé entre le nez de la voiture et sa trajectoire :
@@ -168,23 +172,20 @@ async function main() {
     camYaw += diff * (1 - Math.exp(-5 * dt));
 
     desired.set(-Math.sin(camYaw) * 8, 3.2, -Math.cos(camYaw) * 8).add(car.group.position);
-    camera.position.lerp(desired, 1 - Math.exp(-8 * dt));
+    // Suivi serré : à 300 km/h, un suivi plus lâche laisserait la caméra loin derrière.
+    camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
     camTarget.copy(car.group.position).add(new THREE.Vector3(0, 1, 0));
     camera.lookAt(camTarget);
 
     // Champ de vision qui s'élargit avec la vitesse et le boost
-    const fov = 70 + Math.min(tel.speedKmh, 200) * 0.06 + (tel.boost > 0 ? 8 : 0);
+    const fov = 70 + Math.min(tel.speedKmh, 450) * 0.035 + (tel.boost > 0 ? 6 : 0);
     camera.fov += (fov - camera.fov) * (1 - Math.exp(-4 * dt));
     camera.updateProjectionMatrix();
 
-    sun.position.set(car.group.position.x + 40, 80, car.group.position.z + 20);
-    sun.target.position.copy(car.group.position);
+    stage.follow(car.group.position);
   }
 
   // --- Boucle : physique à pas fixe, rendu à la fréquence de l'écran ---
-  let apiStatus = "…";
-  checkApi().then((s) => (apiStatus = s));
-
   let last = performance.now();
   let acc = 0;
   function frame(now: number) {
@@ -192,74 +193,78 @@ async function main() {
     last = now;
     acc += dt;
     while (acc >= STEP) {
-      // Quantifiée dès maintenant : la voiture roule avec exactement ce que le fantôme rejouera.
+      // Quantifiée dès maintenant : la voiture roule avec exactement ce que le fantôme
+      // et le serveur rejoueront.
       const command = quantizeInput(input.read());
-      const wasRunning = timer.state.phase === "running";
-      physics.step(command);
-      const p = physics.chassis.translation();
-      timer.step(command, p.x, p.z);
-      // On n'enregistre que les pas réellement chronométrés, pour que le pas 0 du
-      // rejeu corresponde au départ du tour. Le fantôme avance exactement en même temps.
-      const phase = timer.state.phase;
-      if (phase === "running" || (wasRunning && phase === "finished")) {
+      // Même fonction que le serveur : un pas chronométré est enregistré, et le fantôme
+      // avance en même temps. Avant le départ, la physique reste figée.
+      if (stepRun(physics, timer, command)) {
         recorder.record(command);
-        ghost?.step();
+        director?.step();
       }
       acc -= STEP;
     }
 
-    // Arrivée : on retient le temps, et le record s'il est battu — avec son rejeu.
+    // Arrivée : record local (avec son rejeu pour le fantôme) et envoi au serveur.
     const run = timer.state;
     if (run.phase === "finished" && result === "") {
       const time = run.lastRunMs!;
-      if (best === null || time < best.timeMs) {
-        result = best === null ? "Premier temps !" : `Record battu ! ${formatDelta(time - best.timeMs)}`;
-        best = { timeMs: time, splits: run.splits, replay: recorder.finish(time) };
-        saveBest(best);
-        void loadGhost(best.replay!);
+      const tuned = Object.keys(changedTuning()).length > 0;
+      if (tuned) {
+        result = "hors classement : réglages modifiés";
       } else {
-        result = `${formatDelta(time - best.timeMs)} du record`;
+        const replay = recorder.finish(time, TRACK_SLUG, rules);
+        if (best === null || time < best.timeMs) {
+          result = best === null ? "Premier temps !" : `Record battu ! ${formatDelta(time - best.timeMs)}`;
+          best = { timeMs: time, splits: run.splits, replay };
+          saveBest(TRACK_SLUG, best);
+          director?.localBestChanged();
+        } else {
+          result = `${formatDelta(time - best.timeMs)} du record`;
+        }
+        void submit(replay);
       }
     }
 
     // Écart au record au passage de chaque checkpoint, affiché quelques secondes.
     if (run.splits.length > shownSplits) {
       shownSplits = run.splits.length;
-      const reference = best?.splits[shownSplits - 1];
+      // Écart au fantôme en piste, ou à défaut au record local.
+      const against = director?.current;
+      const reference = (against ? against.splits : best?.splits)?.[shownSplits - 1];
       if (reference != null) {
-        splitMessage = formatDelta(run.splits[shownSplits - 1] - reference);
+        split = { ms: run.splits[shownSplits - 1] - reference, against: against ? against.label : "ton record" };
         splitUntil = now + 2500;
       }
     }
     car.update();
-    if (ghost) {
-      ghost.update();
-      ghost.view.group.visible = ghostVisible && ghost.hasReplay;
-    }
+    director?.update(run.phase === "ready");
     trackView.setCheckpointsPassed(run.checkpointsPassed);
     trackView.update(dt);
     updateCamera(dt);
     renderer.render(scene, camera);
 
     const tel = physics.telemetry();
-    const status = [tel.boost > 0 ? "BOOST" : "", tel.drifting ? `DRIFT ${Math.abs(tel.slipDeg).toFixed(0)}°` : ""]
-      .filter(Boolean)
-      .join("  ");
-    const lines = [
-      `${formatTime(run.phase === "finished" ? run.lastRunMs : run.timeMs)}   CP ${run.checkpointsPassed}/${run.checkpointCount}`,
-      `${tel.speedKmh.toFixed(0).padStart(3, " ")} km/h  ${status}`,
-      `Record : ${formatTime(best?.timeMs ?? null)}`,
-    ];
-    if (splitMessage && now < splitUntil) lines.push(`Checkpoint ${shownSplits} : ${splitMessage}`);
-    if (run.phase === "ready") lines.push("Accélère pour lancer le chrono");
-    if (run.phase === "finished") lines.push(`Tour bouclé · ${result} · R pour rejouer`);
-    if (ghost?.hasReplay) lines.push(`Fantôme : ${ghostVisible ? formatTime(ghost.timeMs) : "masqué"}`);
-    lines.push(
-      "",
-      `API : ${apiStatus}`,
-      "↑/Z accélérer · ↓/S freiner/reculer · ←/→ tourner · R retry · G fantôme · T réglages",
-    );
-    hud.textContent = lines.join("\n");
+    const ghost = director?.current ?? null;
+    hud.update({
+      phase: run.phase,
+      timeMs: run.phase === "finished" ? run.lastRunMs : run.timeMs,
+      checkpointsPassed: run.checkpointsPassed,
+      checkpointCount: run.checkpointCount,
+      speedKmh: tel.speedKmh,
+      gear: tel.gear,
+      boost: tel.boost > 0,
+      driftDeg: tel.drifting ? tel.slipDeg : null,
+      recordMs: best?.timeMs ?? null,
+      ghost: ghost ? { description: ghost.description, timeMs: ghost.timeMs } : null,
+      ghostHidden: director ? !director.visible : false,
+      delta: split && now < splitUntil ? split : null,
+      result: result || null,
+      online: onlineMessage || null,
+      tuned: Object.keys(changedTuning()).length > 0,
+      pilot: session?.username ?? null,
+      server: apiOnline === null ? "…" : apiOnline ? "en ligne" : "hors ligne",
+    });
     requestAnimationFrame(frame);
   }
   camera.position.set(track.spawn.x, 4, track.spawn.z - 10);
@@ -268,5 +273,5 @@ async function main() {
 
 main().catch((err) => {
   console.error(err);
-  hud.textContent = `Erreur : ${err instanceof Error ? err.message : String(err)}`;
+  hud.fail(`Erreur : ${err instanceof Error ? err.message : String(err)}`);
 });

@@ -1,3 +1,17 @@
+# Lancement : docker compose up --build -V
+# (-V recrée les volumes de dépendances : indispensable après un changement de package.json)
+
+x-app: &app
+  build: .
+  restart: unless-stopped
+  volumes:
+    - .:/app
+    # Les dépendances restent celles de l'image (Linux) : on masque celles de l'hôte.
+    - /app/node_modules
+    - /app/shared/node_modules
+    - /app/client/node_modules
+    - /app/server/node_modules
+
 services:
   db:
     image: postgres:16-alpine
@@ -18,8 +32,8 @@ services:
       retries: 10
 
   server:
-    build: ./server
-    restart: unless-stopped
+    <<: *app
+    command: npm run dev -w server
     environment:
       PORT: 3000
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
@@ -29,22 +43,16 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    volumes:
-      - ./server:/app
-      - /app/node_modules
 
   client:
-    build: ./client
-    restart: unless-stopped
+    <<: *app
+    command: npm run dev -w client
     environment:
       VITE_API_URL: http://localhost:3000
     ports:
       - "5173:5173"
     depends_on:
       - server
-    volumes:
-      - ./client:/app
-      - /app/node_modules
 
 volumes:
   db-data:

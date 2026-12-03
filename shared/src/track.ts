@@ -210,34 +210,35 @@ export function buildTrack(
 }
 
 /**
- * Piste de test (~800 m) : une moitié de circuit répétée deux fois (symétrie centrale,
- * donc fermeture garantie), avec des éléments différents sur chaque moitié.
+ * Piste de test (~1,7 km), dimensionnée pour la conduite façon Trackmania : une moitié de
+ * circuit répétée deux fois (symétrie centrale, donc fermeture garantie), avec des éléments
+ * différents sur chaque moitié.
  *
- * Par moitié : longue ligne droite → grand virage rapide (drift) → ligne droite →
- * chicane en S → courte ligne droite → épingle serrée.
+ * Par moitié : longue ligne droite (~280 km/h en bout) → grande courbe rapide → ligne
+ * droite → chicane en S → ligne droite → épingle à drifter.
  */
 export function createTestTrack(): Track {
   const half: Segment[] = [
-    { kind: "straight", length: 140 },
-    { kind: "arc", radius: 45, angle: 90 },
-    { kind: "straight", length: 50 },
-    { kind: "arc", radius: 25, angle: -45 },
-    { kind: "arc", radius: 25, angle: 90 },
-    { kind: "arc", radius: 25, angle: -45 },
-    { kind: "straight", length: 30 },
-    { kind: "arc", radius: 18, angle: 90 },
+    { kind: "straight", length: 300 },
+    { kind: "arc", radius: 80, angle: 90 },
+    { kind: "straight", length: 120 },
+    { kind: "arc", radius: 50, angle: -45 },
+    { kind: "arc", radius: 50, angle: 90 },
+    { kind: "arc", radius: 50, angle: -45 },
+    { kind: "straight", length: 90 },
+    { kind: "arc", radius: 28, angle: 90 },
   ];
-  const track = buildTrack([...half, ...half], { width: 14, wallHeight: 1.2, wallThickness: 0.6 });
+  const track = buildTrack([...half, ...half], { width: 18, wallHeight: 1.2, wallThickness: 0.6 });
   const H = track.length / 2;
 
   const boost = (s: number, lateral: number) => {
-    track.boostPads.push({ ...track.poseAt(s, lateral), halfLength: 4, halfWidth: 2.5 });
+    track.boostPads.push({ ...track.poseAt(s, lateral), halfLength: 5, halfWidth: 3 });
   };
   const block = (s: number, lateral: number) => {
     track.obstacles.push({
       ...track.poseAt(s, lateral),
       y: 0.75,
-      shape: { type: "box", hx: 2, hy: 0.75, hz: 1 },
+      shape: { type: "box", hx: 2.5, hy: 0.75, hz: 1 },
       dynamic: false,
     });
   };
@@ -245,7 +246,7 @@ export function createTestTrack(): Track {
     track.obstacles.push({
       ...track.poseAt(s, lateral),
       y: 1.5,
-      shape: { type: "cylinder", radius: 0.7, halfHeight: 1.5 },
+      shape: { type: "cylinder", radius: 0.8, halfHeight: 1.5 },
       dynamic: false,
     });
   };
@@ -271,24 +272,30 @@ export function createTestTrack(): Track {
     });
   };
 
+  // Repères de la moitié : fin de la ligne droite, de la courbe, de la chicane…
+  const sweeperEnd = 300 + (80 * Math.PI) / 2;
+  const chicaneStart = sweeperEnd + 120;
+  const r = 50 * (Math.PI / 4); // longueur d'un arc de 45° de rayon 50
+  const chicaneEnd = chicaneStart + 4 * r;
+
   // --- Moitié 1 ---
-  boost(25, 0);
-  boost(95, -3.5);
-  // s 140 → 211 : grand virage rapide, libre pour drifter
-  block(228, 3.5); // ligne droite en chicane
-  block(246, -3.5);
-  for (const [s, lat] of [[270, -5.5], [300, 5.5], [330, -5.5]] as const) {
+  boost(30, 0);
+  boost(190, -4.5);
+  // s 300 → 426 : grande courbe rapide, libre
+  block(sweeperEnd + 40, 4.5); // ligne droite en chicane
+  block(sweeperEnd + 75, -4.5);
+  for (const [s, lat] of [[chicaneStart + r / 2, -7.5], [chicaneStart + 2 * r, 7.5], [chicaneEnd - r / 2, -7.5]] as const) {
     cone(s - 1.5, lat); // cônes aux points de corde de la chicane en S
     cone(s + 1.5, lat);
   }
-  boost(345, 0); // élan avant l'épingle : il faut drifter pour passer
+  boost(chicaneEnd + 20, 0); // élan avant l'épingle : il faut drifter pour passer
 
   // --- Moitié 2 ---
-  boost(H + 10, 0);
-  [40, 60, 80, 100].forEach((d, i) => pillar(H + d, i % 2 === 0 ? 3 : -3)); // slalom
-  cratePyramid(H + 235, -3);
-  block(H + 250, 3.5);
-  boost(H + 345, 2);
+  boost(H + 15, 0);
+  [70, 110, 150, 190].forEach((d, i) => pillar(H + d, i % 2 === 0 ? 4 : -4)); // slalom
+  cratePyramid(H + sweeperEnd + 45, -4);
+  block(H + sweeperEnd + 80, 4.5);
+  boost(H + chicaneEnd + 20, 3);
 
   return track;
 }

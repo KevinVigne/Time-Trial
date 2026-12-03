@@ -1,26 +1,12 @@
-import Fastify from "fastify";
-import cors from "@fastify/cors";
-import { pool } from "./db.js";
+import { buildApp } from "./app.ts";
+import { createPool, prepareDatabase } from "./db.ts";
 
-const app = Fastify({ logger: true });
+const db = createPool(process.env.DATABASE_URL ?? "postgres://timetrial:timetrial@localhost:5432/timetrial");
+await prepareDatabase(db);
 
-await app.register(cors, {
-  origin: process.env.CORS_ORIGIN ?? "http://localhost:5173",
+const app = await buildApp({
+  db,
+  corsOrigin: process.env.CORS_ORIGIN ?? "http://localhost:5173",
+  logger: true,
 });
-
-// Vérifie que l'API et la base répondent.
-app.get("/health", async () => {
-  await pool.query("SELECT 1");
-  return { status: "ok" };
-});
-
-// Liste des circuits disponibles.
-app.get("/api/tracks", async () => {
-  const { rows } = await pool.query(
-    "SELECT id, slug, name FROM tracks ORDER BY id",
-  );
-  return rows;
-});
-
-const port = Number(process.env.PORT ?? 3000);
-await app.listen({ port, host: "0.0.0.0" });
+await app.listen({ port: Number(process.env.PORT ?? 3000), host: "0.0.0.0" });

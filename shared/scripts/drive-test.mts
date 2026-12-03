@@ -1,0 +1,237 @@
+/**
+ * Tests du code de jeu, sans navigateur : `npm test -w shared`.
+ *
+ *  1. Conduite : la voiture accélère, freine, tourne, drifte, et les réglages agissent.
+ *  2. Chrono : portes, checkpoints, raccourcis.
+ *  3. Rejeu : rejouer les commandes d'un tour redonne exactement le même tour, y compris
+ *     dans les conditions réelles (tentative ratée, R, attente sur la ligne). C'est la
+ *     condition du fantôme et de la validation des temps par le serveur.
+ */
+import { createPhysics, type CarInput, type Physics } from "../src/physics.ts";
+import { createTestTrack, forwardOf, leftOf, type Track } from "../src/track.ts";
+import { resetTuning, tuning } from "../src/tuning.ts";
+import { RunTimer, formatTime, gateCrossing } from "../src/timing.ts";
+import { ReplayPlayer, ReplayRecorder, isReplay, quantizeInput, type Replay } from "../src/replay.ts";
+import { simulateRun, stepRun } from "../src/simulate.ts";
+import { physicsVersion } from "../src/version.ts";
+import { playLap as playLapOn, type LapOptions } from "../src/testing/autopilot.ts";
+
+let failures = 0;
+function check(name: string, ok: boolean, detail = "") {
+  console.log(`${ok ? "OK  " : "FAIL"} ${name} ${detail}`);
+  if (!ok) failures++;
+}
+function section(title: string) {
+  console.log(`\n— ${title} —`);
+}
+
+const track = createTestTrack();
+const fresh = () => createPhysics(track);
+function drive(p: Physics, input: CarInput, frames: number) {
+  for (let i = 0; i < frames; i++) p.step(input);
+}
+const yawOf = (p: Physics) => {
+  const q = p.chassis.rotation();
+  return Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
+};
+const GO: CarInput = { throttle: 1, brake: 0, steer: 0 };
+
+// ---------------------------------------------------------------------------
+section("Conduite");
+resetTuning();
+
+let p = await fresh();
+drive(p, GO, 240);
+const topSpeed = p.speedKmh();
+check("accélère en 4 s", topSpeed > 40, `(${topSpeed.toFixed(0)} km/h)`);
+
+// Maintenir le frein enclenche ensuite la marche arrière : on mesure le temps pour s'arrêter.
+let stopFrame = -1;
+for (let i = 0; i < 300 && stopFrame < 0; i++) {
+  p.step({ throttle: 0, brake: 1, steer: 0 });
+  if (p.speedKmh() < 3) stopFrame = i;
+}
+check("freine jusqu'à l'arrêt", stopFrame >= 0, stopFrame >= 0 ? `(arrêt en ${(stopFrame / 60).toFixed(1)} s)` : "");
+
+p = await fresh();
+drive(p, GO, 120);
+const y0 = yawOf(p);
+drive(p, { throttle: 1, brake: 0, steer: 1 }, 60);
+check("tourne à gauche", yawOf(p) - y0 > 0.1, `(Δcap ${(yawOf(p) - y0).toFixed(2)} rad)`);
+
+p = await fresh();
+drive(p, GO, 400);
+let drifted = false;
+for (let i = 0; i < 90; i++) {
+  p.step({ throttle: 0, brake: 1, steer: 1 });
+  if (p.telemetry().drifting) drifted = true;
+}
+check("le drift se déclenche", drifted);
+
+p = await fresh();
+drive(p, GO, 180);
+const baseSpeed = p.speedKmh();
+tuning.power = 1.5;
+p = await fresh();
+drive(p, GO, 180);
+check("puissance plus haute → plus rapide", p.speedKmh() > baseSpeed + 5, `(${baseSpeed.toFixed(0)} → ${p.speedKmh().toFixed(0)} km/h)`);
+resetTuning();
+
+// Repères Trackmania 2020, mesurés sur un terrain plat sans murs (les lignes droites
+// du circuit sont trop courtes pour atteindre 300 km/h).
+const openGround = () => createPhysics({ ...track, walls: [], obstacles: [], boostPads: [] });
+p = await openGround();
+let t100 = -1;
+for (let i = 0; i < 300 && t100 < 0; i++) {
+  p.step(GO);
+  if (p.speedKmh() >= 100) t100 = i / 60;
+}
+check("0 → 100 km/h en moins de 2 s", t100 > 0 && t100 < 2, `(${t100.toFixed(2)} s)`);
+check("rapport engagé affiché", p.telemetry().gear === 1 || p.telemetry().gear === 2, `(rapport ${p.telemetry().gear})`);
+
+p = await openGround();
+while (p.speedKmh() < 300) p.step(GO);
+let maxSlip = 0;
+for (let i = 0; i < 60; i++) {
+  p.step({ throttle: p.speedKmh() < 300 ? 1 : 0, brake: 0, steer: 1 });
+  maxSlip = Math.max(maxSlip, Math.abs(p.telemetry().slipDeg));
+}
+check("aucune glisse à fond de braquage à 300 km/h", maxSlip < 5 && !p.telemetry().drifting, `(${maxSlip.toFixed(1)}°)`);
+
+p = await openGround();
+while (p.speedKmh() < 250) p.step(GO);
+const driftStart = p.speedKmh();
+let driftAngle = 0;
+for (let i = 0; i < 60; i++) {
+  p.step({ throttle: 1, brake: i < 6 ? 1 : 0, steer: 1 });
+  driftAngle = Math.max(driftAngle, Math.abs(p.telemetry().slipDeg));
+}
+check(
+  "drift en travers sans perte de vitesse",
+  p.telemetry().drifting && driftAngle > 20 && p.speedKmh() > driftStart - 10,
+  `(${driftStart.toFixed(0)} → ${p.speedKmh().toFixed(0)} km/h, ${driftAngle.toFixed(0)}°)`,
+);
+p.step({ throttle: 1, brake: 0, steer: 0 });
+for (let i = 0; i < 30; i++) p.step({ throttle: 1, brake: 0, steer: 0 });
+check("lâcher le braquage rend l'adhérence", !p.telemetry().drifting && Math.abs(p.telemetry().slipDeg) < 3, `(${p.telemetry().slipDeg.toFixed(1)}°)`);
+
+let drifted150 = false;
+p = await openGround();
+while (p.speedKmh() < 150) p.step(GO);
+for (let i = 0; i < 20; i++) {
+  p.step({ throttle: 0, brake: 1, steer: 1 });
+  if (p.telemetry().drifting) drifted150 = true;
+}
+check("pas de drift en dessous de ~185 km/h", !drifted150);
+
+p = await fresh();
+for (let i = 0; i < 1200; i++) {
+  p.step({ throttle: 1, brake: i % 200 > 150 ? 1 : 0, steer: Math.sin(i / 25) > 0 ? 1 : -1 });
+}
+const t = p.chassis.translation();
+check("physique stable", [t.x, t.y, t.z].every(Number.isFinite) && t.y > -5 && t.y < 20, `(y=${t.y.toFixed(2)})`);
+
+const rested = (await fresh()).chassis.translation();
+check("posée sur la ligne dès la création", Math.abs(rested.z - track.spawn.z) < 0.05 && rested.y < 0.7, `(y=${rested.y.toFixed(2)})`);
+
+// ---------------------------------------------------------------------------
+section("Chrono");
+// Une voiture fictive avance le long de la ligne centrale : la logique des portes
+// est testée exactement, sans dépendre de la conduite.
+const SPEED = 40; // m/s
+
+/** Un tour au plus ; au-delà de `skipAfter`, on saute de `skip` mètres (raccourci). */
+function driveLine(skipAfter = Infinity, skip = 0) {
+  const timer = new RunTimer(track);
+  let dist = 0;
+  while (dist < track.length * 1.02 && timer.state.phase !== "finished") {
+    dist += SPEED / 60;
+    const pose = track.poseAt(dist > skipAfter ? dist + skip : dist);
+    timer.step(GO, pose.x, pose.z);
+  }
+  return timer.state;
+}
+
+const lap = driveLine();
+check("le tour se termine", lap.phase === "finished", `(${formatTime(lap.lastRunMs)})`);
+check("tous les checkpoints comptés", lap.checkpointsPassed === lap.checkpointCount, `(${lap.checkpointsPassed}/${lap.checkpointCount})`);
+const expected = (track.length / SPEED) * 1000;
+check("temps cohérent avec la distance", Math.abs(lap.lastRunMs! - expected) < 50, `(écart ${(lap.lastRunMs! - expected).toFixed(1)} ms)`);
+check("splits croissants", lap.splits.every((v, i) => i === 0 || v > lap.splits[i - 1]));
+
+const cheat = driveLine(10, track.length / 4 + 30);
+check("un checkpoint sauté invalide le tour", cheat.phase !== "finished", `(${cheat.checkpointsPassed}/${cheat.checkpointCount} CP)`);
+
+const gate = track.checkpoints[0];
+const f = forwardOf(gate.yaw);
+const l = leftOf(gate.yaw);
+const at = (along: number, side: number) => [gate.x + f.x * along + l.x * side, gate.z + f.z * along + l.z * side] as const;
+check("porte comptée dans le bon sens", gateCrossing(gate, ...at(-1, 0), ...at(1, 0)) !== null);
+check("porte ignorée à contresens", gateCrossing(gate, ...at(1, 0), ...at(-1, 0)) === null);
+check("porte ignorée hors de la piste", gateCrossing(gate, ...at(-1, gate.halfWidth + 5), ...at(1, gate.halfWidth + 5)) === null);
+
+// ---------------------------------------------------------------------------
+section("Rejeu, fantôme et validation serveur");
+
+const playLap = (opts: LapOptions = {}) => playLapOn(track, opts);
+
+const direct = await playLap();
+check("le pilote automatique boucle le tour", direct.state.phase === "finished", `(${formatTime(direct.state.lastRunMs)})`);
+check("enregistrement valide", isReplay(direct.replay), `(${direct.replay.steps} pas, ${direct.replay.data.length} octets)`);
+
+const sim = await simulateRun(track, direct.replay);
+check("le serveur retrouve le même temps", sim.finished && sim.timeMs === direct.state.lastRunMs, `(${formatTime(sim.timeMs)})`);
+check("le serveur retrouve les mêmes splits", JSON.stringify(sim.state.splits) === JSON.stringify(direct.state.splits));
+check("le serveur consomme tout le rejeu", sim.stepsUsed === direct.replay.steps, `(${sim.stepsUsed}/${direct.replay.steps} pas)`);
+
+// Conditions réelles : une tentative ratée, R, puis 3 s d'attente sur la ligne.
+const realistic = await playLap({
+  before: (phys) => {
+    drive(phys, { throttle: 1, brake: 0, steer: 0.7 }, 300);
+    phys.reset();
+  },
+  idleFrames: 180,
+});
+check("tour réaliste bouclé", realistic.state.phase === "finished", `(${formatTime(realistic.state.lastRunMs)})`);
+const simReal = await simulateRun(track, realistic.replay);
+check(
+  "rejeu exact après une tentative ratée et une attente",
+  simReal.finished && simReal.timeMs === realistic.state.lastRunMs,
+  `(${formatTime(simReal.timeMs)} vs ${formatTime(realistic.state.lastRunMs)})`,
+);
+check("l'attente sur la ligne ne change pas le tour", realistic.state.lastRunMs === direct.state.lastRunMs);
+
+// Rejeu falsifié : on modifie quelques commandes au milieu du tour.
+const bytes = Uint8Array.from(atob(direct.replay.data), (c) => c.charCodeAt(0));
+for (let i = 900; i < 960; i++) bytes[i * 3 + 2] = 254; // braquage à fond à gauche pendant 1 s
+const forged: Replay = { ...direct.replay, data: btoa(String.fromCharCode(...bytes)) };
+const simForged = await simulateRun(track, forged);
+check(
+  "un rejeu modifié ne redonne pas le temps annoncé",
+  !simForged.finished || simForged.timeMs !== direct.state.lastRunMs,
+  `(${simForged.finished ? formatTime(simForged.timeMs) : "tour non bouclé"})`,
+);
+
+// Encodage sur un octet par axe : les valeurs extrêmes passent sans perte.
+const rec2 = new ReplayRecorder();
+const samples: CarInput[] = [
+  { throttle: 1, brake: 0, steer: -1 },
+  { throttle: 0, brake: 1, steer: 1 },
+  { throttle: 0, brake: 0, steer: 0 },
+];
+samples.forEach((c) => rec2.record(c));
+const reread = new ReplayPlayer(rec2.finish(1000, "first-steps", "x"));
+check(
+  "commandes extrêmes encodées sans perte",
+  samples.every((c) => {
+    const d = reread.next();
+    return Math.abs(d.throttle - c.throttle) < 0.01 && Math.abs(d.brake - c.brake) < 0.01 && Math.abs(d.steer - c.steer) < 0.01;
+  }),
+);
+
+// L'empreinte des règles suit les réglages par défaut.
+const v1 = physicsVersion(createTestTrack());
+check("empreinte stable", v1 === physicsVersion(createTestTrack()), `(${v1})`);
+
+console.log(failures ? `\n${failures} échec(s)` : "\nTout est OK");
+process.exit(failures ? 1 : 0);

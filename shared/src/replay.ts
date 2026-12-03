@@ -16,12 +16,16 @@
 import type { CarInput } from "./physics";
 import { NO_INPUT } from "./physics";
 
-export const REPLAY_VERSION = 1;
+export const REPLAY_VERSION = 2;
 const BYTES_PER_STEP = 3;
 const STEER_CENTER = 127;
 
 export interface Replay {
   version: number;
+  /** Circuit sur lequel le tour a été fait (slug). */
+  track: string;
+  /** Empreinte des règles de simulation : un rejeu n'est valable qu'avec la même (voir version.ts). */
+  physics: string;
   /** Nombre de pas enregistrés. */
   steps: number;
   /** Temps du tour en millisecondes, tel que mesuré à l'enregistrement. */
@@ -83,10 +87,12 @@ export class ReplayRecorder {
     return this.steps.length / BYTES_PER_STEP;
   }
 
-  /** Fige l'enregistrement. `timeMs` est le temps officiel du tour. */
-  finish(timeMs: number): Replay {
+  /** Fige l'enregistrement. `timeMs` est le temps du tour mesuré par le joueur. */
+  finish(timeMs: number, track: string, physics: string): Replay {
     return {
       version: REPLAY_VERSION,
+      track,
+      physics,
       steps: this.stepCount,
       timeMs,
       data: toBase64(new Uint8Array(this.steps)),
@@ -129,6 +135,8 @@ export class ReplayPlayer {
   }
 }
 
+const base64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
+
 /** Vérifie qu'un objet venu du stockage ou du réseau est un enregistrement exploitable. */
 export function isReplay(value: unknown): value is Replay {
   const r = value as Replay | null;
@@ -136,11 +144,13 @@ export function isReplay(value: unknown): value is Replay {
     !!r &&
     typeof r === "object" &&
     r.version === REPLAY_VERSION &&
-    Number.isFinite(r.steps) &&
+    typeof r.track === "string" &&
+    typeof r.physics === "string" &&
+    Number.isInteger(r.steps) &&
     r.steps > 0 &&
     Number.isFinite(r.timeMs) &&
     r.timeMs > 0 &&
     typeof r.data === "string" &&
-    r.data.length >= Math.ceil((r.steps * BYTES_PER_STEP * 4) / 3)
+    r.data.length === base64Length(r.steps * BYTES_PER_STEP)
   );
 }
