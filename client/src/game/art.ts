@@ -22,6 +22,12 @@ export const DECOR = {
   grassHill: 0x8fa552,
   grassGold: 0xa9b061,
   rock: 0xc08a5b,
+  tree: 0x3e6b45,
+  treeLight: 0x4f7a4c,
+  leafy: 0x6e8c3a,
+  trunk: 0x6b4a33,
+  mountainFar: 0xa7aec4,
+  mountainNear: 0xc3b2ac,
   concrete: 0xe5d9c6,
   concreteFoot: 0xb9ac97,
   /**

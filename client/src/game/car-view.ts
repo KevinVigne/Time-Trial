@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Physics } from "@time-trial/shared/physics";
 import { CHASSIS_HALF, MODEL_OFFSET, MODEL_SCALE, MODEL_URL, WHEELS, WHEEL_PART_NAMES } from "@time-trial/shared/car-model";
 import { GAME } from "./art";
@@ -89,6 +90,45 @@ const ghostMaterial = new THREE.MeshStandardMaterial({
   opacity: 0.45,
   depthWrite: false,
 });
+
+/**
+ * Fusionne les pièces fixes d'un modèle en un maillage par matériau.
+ *
+ * Le modèle compte 33 pièces : autant d'appels de dessin par voiture, plus la passe
+ * d'ombres. Une fois la livrée appliquée, la coque n'utilise qu'une poignée de matériaux ;
+ * fusionner ramène la voiture du joueur à une vingtaine d'appels (roues comprises) et le
+ * fantôme, tout d'un même matériau, à 5. Les roues ne sont pas concernées : elles sont
+ * déjà détachées dans leurs pivots, car elles tournent.
+ */
+function mergeByMaterial(root: THREE.Object3D) {
+  root.updateMatrixWorld(true);
+  const toRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const merged: THREE.Mesh[] = [];
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || Array.isArray(mesh.material)) return;
+    // Géométrie ramenée dans le repère de `root`, réduite aux attributs communs.
+    const geo = (mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone()).applyMatrix4(
+      new THREE.Matrix4().multiplyMatrices(toRoot, mesh.matrixWorld),
+    );
+    for (const name of Object.keys(geo.attributes)) if (name !== "position" && name !== "normal") geo.deleteAttribute(name);
+    const list = buckets.get(mesh.material) ?? [];
+    list.push(geo);
+    buckets.set(mesh.material, list);
+    merged.push(mesh);
+  });
+  for (const mesh of merged) mesh.removeFromParent();
+  for (const [material, geos] of buckets) {
+    const geometry = mergeGeometries(geos);
+    if (!geometry) continue;
+    const mesh = new THREE.Mesh(geometry, material);
+    const sample = merged.find((m) => m.material === material)!;
+    mesh.castShadow = sample.castShadow;
+    mesh.renderOrder = sample.renderOrder;
+    root.add(mesh);
+  }
+}
 
 export interface CarViewOptions {
   /** Voiture fantôme : translucide, sans ombre, pour ne pas masquer la piste. */
@@ -194,6 +234,10 @@ export class CarView {
       }
       pivots.push(pivot);
     });
+
+    // Coque : une pièce par matériau. Pour le fantôme, chaque roue aussi (un seul matériau).
+    mergeByMaterial(root);
+    if (ghost) for (const pivot of pivots) mergeByMaterial(pivot);
 
     this.group.remove(this.placeholders);
     this.wheelPivots = pivots;

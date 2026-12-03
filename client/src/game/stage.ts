@@ -1,11 +1,11 @@
 /**
- * Mise en scène « Heure dorée » : rendu, lumière, ciel, brume et sol.
+ * Mise en scène « Heure dorée » : rendu, lumière, ciel, brume et paysage.
  * Toutes les valeurs viennent de art.ts (planche « Lumière et atmosphère »).
  */
 import * as THREE from "three";
 import type { Track } from "@time-trial/shared/track";
 import { DECOR, LIGHT } from "./art";
-import { createGround } from "./ground";
+import { createLandscape } from "./landscape";
 import { Sky, sunDirection } from "./sky";
 
 export interface Stage {
@@ -47,7 +47,7 @@ export function createStage(track: Track, width: number, height: number): Stage 
   scene.add(sun, sun.target);
 
   const sky = new Sky(toSun);
-  scene.add(sky.group, createGround());
+  scene.add(sky.group, createLandscape(track));
 
   return {
     renderer,
