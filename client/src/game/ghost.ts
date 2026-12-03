@@ -33,11 +33,11 @@ function makeLabel(): { sprite: THREE.Sprite; set(text: string): void } {
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         const w = Math.min(canvas.width - 8, ctx.measureText(text).width + 40);
-        ctx.fillStyle = "rgba(8, 30, 48, 0.7)";
+        ctx.fillStyle = "rgba(15, 23, 38, 0.78)"; // encre de la DA
         ctx.beginPath();
         ctx.roundRect((canvas.width - w) / 2, 10, w, 76, 20);
         ctx.fill();
-        ctx.fillStyle = "#bfeaff";
+        ctx.fillStyle = "#f5f1e8";
         ctx.fillText(text, canvas.width / 2, 50, canvas.width - 48);
       }
       texture.needsUpdate = true;

@@ -9,6 +9,7 @@ import { physicsVersion } from "@time-trial/shared/version";
 import { loadBest, saveBest, type BestRun } from "./game/best-run";
 import { CarView } from "./game/car-view";
 import { GhostDirector } from "./game/ghost-director";
+import { createStage } from "./game/stage";
 import { KeyboardInput } from "./game/input";
 import { TrackView } from "./game/track-view";
 import { createTuningPanel, loadSavedTuning } from "./game/tuning-panel";
@@ -124,42 +125,9 @@ async function main() {
     }
   }
 
-  // --- Rendu ---
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.shadowMap.enabled = true;
+  // --- Rendu : direction artistique « Heure dorée » (game/art.ts, game/stage.ts) ---
+  const { renderer, scene, camera, ...stage } = createStage(track, window.innerWidth, window.innerHeight);
   document.body.appendChild(renderer.domElement);
-
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x87b8e8);
-  scene.fog = new THREE.Fog(0x87b8e8, 80, 400);
-
-  const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
-
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 0.9));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.8);
-  sun.position.set(40, 80, 20);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -60;
-  sun.shadow.camera.right = 60;
-  sun.shadow.camera.top = 60;
-  sun.shadow.camera.bottom = -60;
-  scene.add(sun);
-  scene.add(sun.target);
-
-  // Sol + grille pour percevoir la vitesse
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(1000, 1000),
-    new THREE.MeshStandardMaterial({ color: 0x4a6b4f, roughness: 1 }),
-  );
-  ground.rotation.x = -Math.PI / 2;
-  ground.receiveShadow = true;
-  scene.add(ground);
-  const grid = new THREE.GridHelper(1000, 200, 0x2f4a35, 0x3b5a41);
-  grid.position.y = 0.01;
-  scene.add(grid);
 
   const trackView = new TrackView(track, physics);
   scene.add(trackView.group);
@@ -180,11 +148,7 @@ async function main() {
   });
   void director.start();
 
-  window.addEventListener("resize", () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
-  });
+  window.addEventListener("resize", () => stage.resize(window.innerWidth, window.innerHeight));
 
   // --- Caméra de poursuite ---
   // Elle suit un cap lissé entre le nez de la voiture et sa trajectoire :
@@ -211,8 +175,7 @@ async function main() {
     camera.fov += (fov - camera.fov) * (1 - Math.exp(-4 * dt));
     camera.updateProjectionMatrix();
 
-    sun.position.set(car.group.position.x + 40, 80, car.group.position.z + 20);
-    sun.target.position.copy(car.group.position);
+    stage.follow(car.group.position);
   }
 
   // --- Boucle : physique à pas fixe, rendu à la fréquence de l'écran ---

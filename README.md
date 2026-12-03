@@ -61,7 +61,8 @@ shared/   Code du jeu commun au client et au serveur (aucune dépendance au navi
   scripts/drive-test.mts   Tests du code de jeu
 client/   Jeu (Three.js)
   src/main.ts         Scène, caméra, boucle de jeu, HUD
-  src/game/           Rendu de la voiture et du circuit, fantôme, clavier, réglages, record local
+  src/game/art.ts     Direction artistique : palette et lumière, source unique
+  src/game/           Mise en scène (stage, sky, ground), voiture, circuit, fantôme, clavier, réglages
   src/online/         Appels à l'API, choix du pseudo
   public/models/      Modèle 3D de la voiture
 server/   API (Fastify + PostgreSQL)
@@ -134,6 +135,28 @@ La F1 fantôme est bleue et translucide, avec le nom du pilote au-dessus. Elle r
 
 À chaque checkpoint, le HUD affiche ton écart **avec le fantôme en piste** (ou avec ton record s'il n'y en a pas). Le serveur ne stocke pas les temps de passage d'un tour : le jeu les retrouve en rejouant une fois le tour, sans affichage, au moment de le choisir (~0,2 s).
 
+## Direction artistique « Heure dorée »
+
+Un paysage naturel low-poly en fin d'après-midi : soleil rasant, ombres longues et bleutées, brume dorée qui efface les lointains. Règle de fond : **le décor est chaud et doux, seuls la voiture et les éléments de jeu ont des couleurs vives**. Une couleur saturée signale toujours quelque chose à faire en course.
+
+| Élément | Couleur |
+| --- | --- |
+| Voiture du joueur | bleu pilote, aileron arrière et jantes jaune signal (la signature vue de dos) |
+| Fantôme | blanc givré translucide, jamais coloré |
+| Checkpoint à franchir / franchi | turquoise lumineux / blanc cassé éteint |
+| Boosts | chevrons jaune signal |
+| Vibreurs, arrivée | rouge et crème ; damier et arche crème plus haute que les checkpoints |
+| Décor | herbes olive et dorées, béton crème, asphalte gris chaud |
+
+Toutes les valeurs sont dans `client/src/game/art.ts`, source unique de la palette et de la lumière ; la mise en scène est dans `stage.ts` (rendu, soleil, ambiance, brume), `sky.ts` (dôme en dégradé, halo, disque solaire) et `ground.ts` (prairie facettée). Rien de tout cela ne touche à la physique : l'empreinte des règles et le classement sont inchangés.
+
+Quelques choix vérifiés en jeu :
+
+- **Soleil à 135° de la ligne droite de départ**, et non 100° comme prévu au départ : le circuit a quatre lignes droites à angle droit, et à 100° le soleil arrivait à 10° en face sur celle du retour. À 135°, il reste à au moins 45° de chacune.
+- **Asphalte plus clair en matériau qu'en apparence** : la teinte visée à l'écran est #3B3A40, mais un matériau de cette couleur, éclairé puis passé au tone mapping ACES, rend presque noir.
+- **Signaux sans tone mapping** (boosts, bandes des checkpoints, ciel) : ils gardent exactement leur couleur, même en plein soleil.
+- **Aucun post-traitement**, densité de pixels limitée à 1,5 : budget de 60 images par seconde sur un portable.
+
 ## Modèle 3D de la voiture
 
 La voiture est le modèle **Low Poly F1** de *SainDeveloper*, récupéré sur [Fab](https://www.fab.com/listings/9f5e580d-e530-470e-8a16-f69dca2c19c6) (gratuit), converti du FBX vers glTF puis optimisé pour le web (textures WebP) : `client/public/models/lowpolyf1.glb`, 537 ko.
@@ -162,6 +185,8 @@ Ailleurs, indique-la avec `TEST_DATABASE_URL`.
 
 ## Prochaines étapes
 
+- Direction artistique, étape 4 : paysage en vallée, bosquets d'arbres instanciés, montagnes dans la brume
+- Direction artistique, étape 5 : interface (HUD, menu des fantômes, fenêtre de pseudo) aux couleurs et polices de la DA
 - Classement complet en jeu (au-delà du top 8 du menu des fantômes), avec sa propre position
 - Vérifier la reproductibilité sous Firefox et Safari (voir ci-dessous) ; au besoin, remplacer `Math.sin`, `atan2` et `hypot` par des versions déterministes
 - Manette (la quantification des commandes est déjà en place)
