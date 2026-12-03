@@ -12,6 +12,13 @@ import { CHASSIS_HALF, MODEL_OFFSET, MODEL_SCALE, MODEL_URL, WHEELS, WHEEL_PART_
  * permet de la faire tourner, braquer et suivre la suspension indépendamment de la coque.
  * Si le fichier manque ou échoue, les formes simples restent : le jeu reste jouable.
  */
+const GHOST_TINT = new THREE.Color(0x5ad2ff);
+
+export interface CarViewOptions {
+  /** Voiture fantôme : translucide, sans ombre, pour ne pas masquer la piste. */
+  ghost?: boolean;
+}
+
 export class CarView {
   readonly group = new THREE.Group();
   /** Pivots des 4 roues, dans l'ordre des roues de la physique. */
@@ -19,19 +26,36 @@ export class CarView {
   private placeholders = new THREE.Group();
   private modelLoaded = false;
 
-  constructor(private physics: Physics) {
+  constructor(
+    private physics: Physics,
+    private options: CarViewOptions = {},
+  ) {
     this.group.add(this.placeholders);
     this.buildPlaceholders();
   }
 
+  /** Rend un matériau translucide et bleuté, pour distinguer le fantôme au premier coup d'œil. */
+  private ghostify(material: THREE.Material): THREE.Material {
+    const m = material.clone() as THREE.MeshStandardMaterial;
+    m.transparent = true;
+    m.opacity = 0.45;
+    m.depthWrite = false;
+    if (m.color) m.color.lerp(GHOST_TINT, 0.75);
+    if (m.emissive) m.emissive.set(0x0a2a3a);
+    if (m.map) m.map = null; // la livrée brouillerait la teinte
+    return m;
+  }
+
   /** Formes de secours : une caisse, un pare-brise et quatre cylindres. */
   private buildPlaceholders() {
+    const ghost = this.options.ghost === true;
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(CHASSIS_HALF.x * 2, CHASSIS_HALF.y * 2, CHASSIS_HALF.z * 2),
-      new THREE.MeshStandardMaterial({ color: 0xe63946, roughness: 0.4 }),
+      new THREE.MeshStandardMaterial({ color: ghost ? 0x8fd7ff : 0xe63946, roughness: 0.4 }),
     );
-    body.castShadow = true;
+    body.castShadow = !ghost;
     this.placeholders.add(body);
+
 
     // Repère visuel de l'avant (+z)
     const cabin = new THREE.Mesh(
@@ -39,19 +63,25 @@ export class CarView {
       new THREE.MeshStandardMaterial({ color: 0x1d3557, roughness: 0.2 }),
     );
     cabin.position.set(0, CHASSIS_HALF.y + 0.17, 0.2);
-    cabin.castShadow = true;
+    cabin.castShadow = !ghost;
     this.placeholders.add(cabin);
 
-    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.9 });
+    const wheelMat = new THREE.MeshStandardMaterial({ color: ghost ? 0x335566 : 0x111111, roughness: 0.9 });
     for (const w of WHEELS) {
       const geo = new THREE.CylinderGeometry(w.radius, w.radius, 0.3, 24);
       geo.rotateZ(Math.PI / 2); // axe du cylindre le long de x
       const pivot = new THREE.Group();
       const mesh = new THREE.Mesh(geo, wheelMat);
-      mesh.castShadow = true;
+      mesh.castShadow = !ghost;
       pivot.add(mesh);
       this.placeholders.add(pivot);
       this.wheelPivots.push(pivot);
+    }
+    if (ghost) {
+      this.placeholders.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (mesh.isMesh) mesh.material = this.ghostify(mesh.material as THREE.Material);
+      });
     }
   }
 
@@ -91,8 +121,16 @@ export class CarView {
       pivots.push(pivot);
     });
 
+    const ghost = this.options.ghost === true;
     root.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) o.castShadow = true;
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = !ghost;
+      if (!ghost) return;
+      mesh.material = Array.isArray(mesh.material)
+        ? mesh.material.map((m) => this.ghostify(m))
+        : this.ghostify(mesh.material);
+      mesh.renderOrder = 1;
     });
 
     this.group.remove(this.placeholders);

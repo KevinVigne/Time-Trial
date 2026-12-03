@@ -7,6 +7,7 @@ import { createTestTrack } from "../src/game/track.ts";
 import { resetTuning, tuning } from "../src/game/tuning.ts";
 import { RunTimer, formatTime, gateCrossing } from "../src/game/timing.ts";
 import { forwardOf, leftOf } from "../src/game/track.ts";
+import { ReplayPlayer, ReplayRecorder, isReplay, quantizeInput } from "../src/game/replay.ts";
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = "") {
@@ -124,5 +125,112 @@ check("porte comptée dans le bon sens", gateCrossing(gate, ...at(-1, 0), ...at(
 check("porte ignorée à contresens", gateCrossing(gate, ...at(1, 0), ...at(-1, 0)) === null);
 const far = gate.halfWidth + 5;
 check("porte ignorée hors de la piste", gateCrossing(gate, ...at(-1, far), ...at(1, far)) === null);
+
+
+// --- Rejeu et fantôme ---
+// Le fantôme ne vaut que si rejouer les mêmes commandes redonne exactement le même
+// tour. On fait tourner un pilote automatique sur la piste, puis on rejoue son
+// enregistrement dans un monde neuf et on compare trajectoire, splits et temps.
+
+/** Pilote automatique : vise un point de la ligne centrale un peu plus loin. */
+function autopilot(track: ReturnType<typeof createTestTrack>) {
+  const LOOKAHEAD = 18;
+  const TARGET_SPEED = 28; // m/s
+  return (phys: Awaited<ReturnType<typeof createPhysics>>): CarInput => {
+    const t = phys.chassis.translation();
+    // Point de la ligne centrale le plus proche
+    let bestI = 0;
+    let bestD = Infinity;
+    track.samples.forEach((sample, i) => {
+      const d = (sample.x - t.x) ** 2 + (sample.z - t.z) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        bestI = i;
+      }
+    });
+    const aim = track.poseAt(track.samples[bestI].s + LOOKAHEAD);
+    const q = phys.chassis.rotation();
+    const carYaw = Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
+    const wantYaw = Math.atan2(aim.x - t.x, aim.z - t.z);
+    let error = wantYaw - carYaw;
+    while (error > Math.PI) error -= 2 * Math.PI;
+    while (error < -Math.PI) error += 2 * Math.PI;
+    const steer = Math.max(-1, Math.min(1, error * 2.5));
+    const speed = phys.speedKmh() / 3.6;
+    return {
+      throttle: speed < TARGET_SPEED && Math.abs(error) < 0.5 ? 1 : 0,
+      brake: Math.abs(error) > 0.6 && speed > 12 ? 1 : 0,
+      steer,
+    };
+  };
+}
+
+const MAX_STEPS = 60 * 90;
+
+/** Fait un tour avec `inputs` et renvoie trajectoire finale, état du chrono et enregistrement. */
+async function lapWith(inputs: (phys: Awaited<ReturnType<typeof createPhysics>>, i: number) => CarInput) {
+  const course = createTestTrack();
+  const phys = await createPhysics(course);
+  const chrono = new RunTimer(course);
+  const rec = new ReplayRecorder();
+  for (let i = 0; i < MAX_STEPS && chrono.state.phase !== "finished"; i++) {
+    const cmd = quantizeInput(inputs(phys, i));
+    const wasRunning = chrono.state.phase === "running";
+    phys.step(cmd);
+    const pos = phys.chassis.translation();
+    chrono.step(cmd, pos.x, pos.z);
+    const phase = chrono.state.phase;
+    if (phase === "running" || (wasRunning && phase === "finished")) rec.record(cmd);
+  }
+  const end = phys.chassis.translation();
+  return {
+    pos: [end.x, end.y, end.z],
+    state: chrono.state,
+    replay: rec.finish(chrono.state.lastRunMs ?? chrono.state.timeMs),
+  };
+}
+
+const course = createTestTrack();
+const drive = autopilot(course);
+const original = await lapWith((phys) => drive(phys));
+check("le pilote automatique boucle le tour", original.state.phase === "finished", `(${formatTime(original.state.lastRunMs)})`);
+check("enregistrement valide", isReplay(original.replay), `(${original.replay.steps} pas, ${original.replay.data.length} octets)`);
+
+const player = new ReplayPlayer(original.replay);
+const rejoue = await lapWith(() => player.next());
+const ecart = Math.hypot(
+  rejoue.pos[0] - original.pos[0],
+  rejoue.pos[1] - original.pos[1],
+  rejoue.pos[2] - original.pos[2],
+);
+check("le fantôme suit la même trajectoire", ecart < 0.01, `(écart final ${(ecart * 100).toFixed(3)} cm)`);
+check("le fantôme boucle aussi le tour", rejoue.state.phase === "finished");
+check(
+  "le fantôme refait le même temps",
+  rejoue.state.lastRunMs === original.state.lastRunMs,
+  `(${formatTime(rejoue.state.lastRunMs)})`,
+);
+check("le fantôme a les mêmes splits", JSON.stringify(rejoue.state.splits) === JSON.stringify(original.state.splits));
+
+// Les commandes doivent survivre à l'encodage sur un octet
+const rec2 = new ReplayRecorder();
+const exemples: CarInput[] = [
+  { throttle: 1, brake: 0, steer: -1 },
+  { throttle: 0, brake: 1, steer: 1 },
+  { throttle: 0, brake: 0, steer: 0 },
+];
+exemples.forEach((c) => rec2.record(c));
+const relu = new ReplayPlayer(rec2.finish(1000));
+check(
+  "commandes extrêmes encodées sans perte",
+  exemples.every((c) => {
+    const d = relu.next();
+    return (
+      Math.abs(d.throttle - c.throttle) < 0.01 &&
+      Math.abs(d.brake - c.brake) < 0.01 &&
+      Math.abs(d.steer - c.steer) < 0.01
+    );
+  }),
+);
 
 process.exit(failures ? 1 : 0);
