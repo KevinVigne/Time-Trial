@@ -4,6 +4,7 @@ import { KeyboardInput } from "./game/input";
 import { CarView } from "./game/car-view";
 import { createTestTrack } from "./game/track";
 import { TrackView } from "./game/track-view";
+import { createTuningPanel, loadSavedTuning } from "./game/tuning-panel";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
 const hud = document.getElementById("hud") as HTMLDivElement;
@@ -18,6 +19,8 @@ async function checkApi(): Promise<string> {
 }
 
 async function main() {
+  loadSavedTuning();
+  createTuningPanel();
   const track = createTestTrack();
   const physics = await createPhysics(track);
   const input = new KeyboardInput();
@@ -125,7 +128,7 @@ async function main() {
       `${tel.speedKmh.toFixed(0).padStart(3, " ")} km/h\n` +
       `${tel.boost > 0 ? "BOOST" : "     "}  ${tel.drifting ? `DRIFT ${Math.abs(tel.slipDeg).toFixed(0)}°` : ""}\n` +
       `API : ${apiStatus}\n` +
-      `↑/Z accélérer · ↓/S freiner/reculer · ←/→ tourner · R retry\n` +
+      `↑/Z accélérer · ↓/S freiner/reculer · ←/→ tourner · R retry · T réglages\n` +
       `Drift : > 60 km/h, braquer fort + freiner`;
     requestAnimationFrame(frame);
   }

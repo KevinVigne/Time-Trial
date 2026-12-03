@@ -38,12 +38,26 @@ cd client && npm install && npm run dev
 | Freiner | ↓ / S / Espace |
 | Tourner | ← → / Q D / A D |
 | Retry | R |
+| Panneau de réglages | T |
+
+## Régler la conduite
+
+Appuie sur **T** en jeu : chaque paramètre (moteur, direction, suspension, drift, boost) est un slider qui agit immédiatement. Les valeurs modifiées sont surlignées et sauvegardées dans le navigateur. « Copier les valeurs » exporte un JSON des changements, à reporter dans `client/src/game/tuning.ts` pour les figer comme nouveaux défauts.
+
+Test de conduite sans navigateur (accélération, freinage, virage, drift, stabilité) :
+
+```bash
+cd client && npm run test:physics
+```
 
 ## Structure
 
 ```
 client/src/game/physics.ts   Physique Rapier à pas fixe (60 Hz), sans dépendance au rendu
+client/src/game/tuning.ts    Paramètres de conduite réglables (valeurs par défaut, bornes)
+client/src/game/tuning-panel.ts  Panneau de réglages en direct (touche T)
 client/src/game/input.ts     Lecture du clavier
+client/scripts/drive-test.mts  Test de conduite sans navigateur
 client/src/game/car-view.ts  Voiture 3D pilotée par la physique
 client/src/main.ts           Scène Three.js, caméra, boucle de jeu
 server/src/index.ts          API Fastify (/health, /api/tracks)
@@ -52,7 +66,7 @@ server/sql/init.sql          Schéma de la base
 
 ## Prochaines étapes
 
-2. Régler le ressenti de conduite (`physics.ts`)
+2. Régler le ressenti de conduite : réactivité, suspension, drift, manette
 3. Circuit, checkpoints et chrono
 4. Enregistrement des inputs et fantôme
 5. Routes API pour envoyer un temps et lire le classement
