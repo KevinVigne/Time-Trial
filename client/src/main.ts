@@ -5,8 +5,30 @@ import { CarView } from "./game/car-view";
 import { createTestTrack } from "./game/track";
 import { TrackView } from "./game/track-view";
 import { createTuningPanel, loadSavedTuning } from "./game/tuning-panel";
+import { RunTimer, formatDelta, formatTime } from "./game/timing";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+const TRACK_SLUG = "first-steps";
+const BEST_KEY = `time-trial:best:${TRACK_SLUG}`;
+
+/** Meilleur temps local, en millisecondes (null si aucun tour bouclé). */
+function loadBest(): number | null {
+  try {
+    const raw = localStorage.getItem(BEST_KEY);
+    const ms = raw === null ? NaN : Number(raw);
+    return Number.isFinite(ms) && ms > 0 ? ms : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveBest(ms: number) {
+  try {
+    localStorage.setItem(BEST_KEY, String(ms));
+  } catch {
+    /* stockage indisponible */
+  }
+}
 const hud = document.getElementById("hud") as HTMLDivElement;
 
 async function checkApi(): Promise<string> {
@@ -24,7 +46,15 @@ async function main() {
   const track = createTestTrack();
   const physics = await createPhysics(track);
   const input = new KeyboardInput();
-  input.onReset = () => physics.reset();
+  const timer = new RunTimer(track);
+  let best = loadBest();
+  let result = ""; // message affiché à l'arrivée
+  const restart = () => {
+    physics.reset();
+    timer.reset();
+    result = "";
+  };
+  input.onReset = restart;
 
   // --- Rendu ---
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -117,21 +147,49 @@ async function main() {
     last = now;
     acc += dt;
     while (acc >= STEP) {
-      physics.step(input.read());
+      const command = input.read();
+      physics.step(command);
+      const p = physics.chassis.translation();
+      timer.step(command, p.x, p.z);
       acc -= STEP;
+    }
+
+    // Arrivée : on retient le temps, et le record s'il est battu.
+    const run = timer.state;
+    if (run.phase === "finished" && result === "") {
+      const time = run.lastRunMs!;
+      if (best === null || time < best) {
+        result = best === null ? "Premier temps !" : `Record battu ! ${formatDelta(time - best)}`;
+        best = time;
+        saveBest(time);
+      } else {
+        result = `${formatDelta(time - best)} du record`;
+      }
     }
     car.update();
     trackView.update(dt);
     updateCamera(dt);
     renderer.render(scene, camera);
 
+    trackView.setCheckpointsPassed(run.checkpointsPassed);
+
     const tel = physics.telemetry();
-    hud.textContent =
-      `${tel.speedKmh.toFixed(0).padStart(3, " ")} km/h\n` +
-      `${tel.boost > 0 ? "BOOST" : "     "}  ${tel.drifting ? `DRIFT ${Math.abs(tel.slipDeg).toFixed(0)}°` : ""}\n` +
-      `API : ${apiStatus}\n` +
-      `↑/Z accélérer · ↓/S freiner/reculer · ←/→ tourner · R retry · T réglages\n` +
-      `Drift : > 60 km/h, braquer fort + freiner`;
+    const status = [tel.boost > 0 ? "BOOST" : "", tel.drifting ? `DRIFT ${Math.abs(tel.slipDeg).toFixed(0)}°` : ""]
+      .filter(Boolean)
+      .join("  ");
+    const lines = [
+      `${formatTime(run.phase === "finished" ? run.lastRunMs : run.timeMs)}   CP ${run.checkpointsPassed}/${run.checkpointCount}`,
+      `${tel.speedKmh.toFixed(0).padStart(3, " ")} km/h  ${status}`,
+      `Record : ${formatTime(best)}`,
+    ];
+    if (run.phase === "ready") lines.push("Accélère pour lancer le chrono");
+    if (run.phase === "finished") lines.push(`Tour bouclé · ${result} · R pour rejouer`);
+    lines.push(
+      "",
+      `API : ${apiStatus}`,
+      "↑/Z accélérer · ↓/S freiner/reculer · ←/→ tourner · R retry · T réglages",
+    );
+    hud.textContent = lines.join("\n");
     requestAnimationFrame(frame);
   }
   camera.position.set(track.spawn.x, 4, track.spawn.z - 10);

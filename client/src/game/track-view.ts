@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { Physics } from "./physics";
-import type { Obstacle, Sample, Track } from "./track";
+import type { Gate, Obstacle, Sample, Track } from "./track";
 import { leftOf } from "./track";
 
 /**
@@ -72,11 +72,17 @@ function obstacleColor(o: Obstacle): number {
   return o.dynamic ? 0xb07a45 : 0x8a8f98;
 }
 
-/** Rendu du circuit : route, vibreurs, murs, boosts, obstacles. */
+const CHECKPOINT_PENDING = 0x3aa0ff;
+const GATE_HEIGHT = 5;
+const CHECKPOINT_PASSED = 0x37d67a;
+
+/** Rendu du circuit : route, vibreurs, murs, boosts, checkpoints, obstacles. */
 export class TrackView {
   readonly group = new THREE.Group();
   private propMeshes: { mesh: THREE.Mesh; body: Physics["props"][number]["body"] }[] = [];
   private boostTexture: THREE.Texture;
+  private checkpointMaterials: THREE.Material[][] = [];
+  private checkpointsPassed = -1;
 
   constructor(track: Track, physics: Physics) {
     const { samples, width } = track;
@@ -135,10 +141,13 @@ export class TrackView {
     const startGeo = new THREE.PlaneGeometry(width, width / 8);
     startGeo.rotateX(-Math.PI / 2);
     const start = new THREE.Mesh(startGeo, new THREE.MeshStandardMaterial({ map: checker, roughness: 0.8 }));
-    start.position.set(samples[0].x, 0.045, samples[0].z);
-    start.rotation.y = samples[0].yaw;
+    start.position.set(track.finishLine.x, 0.045, track.finishLine.z);
+    start.rotation.y = track.finishLine.yaw;
     start.receiveShadow = true;
     this.group.add(start);
+
+    // Checkpoints : une bande au sol entre deux poteaux, qui verdissent au passage.
+    for (const gate of track.checkpoints) this.addCheckpoint(gate);
 
     // Murs (instanciés) : rouge/blanc dans les virages, béton en ligne droite
     const wallMesh = new THREE.InstancedMesh(
@@ -213,6 +222,63 @@ export class TrackView {
       this.propMeshes.push({ mesh, body });
     }
     this.update(0);
+  }
+
+  /** Une porte de checkpoint : bande au sol et arche, pour la repérer de loin. */
+  private addCheckpoint(gate: Gate) {
+    const bandMat = new THREE.MeshBasicMaterial({
+      color: CHECKPOINT_PENDING,
+      transparent: true,
+      opacity: 0.4,
+      depthWrite: false,
+    });
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: CHECKPOINT_PENDING,
+      roughness: 0.4,
+      emissive: new THREE.Color(CHECKPOINT_PENDING),
+      emissiveIntensity: 0.35,
+    });
+
+    const bandGeo = new THREE.PlaneGeometry(gate.halfWidth * 2, 2);
+    bandGeo.rotateX(-Math.PI / 2);
+    const band = new THREE.Mesh(bandGeo, bandMat);
+    band.position.set(gate.x, 0.055, gate.z);
+    band.rotation.y = gate.yaw;
+    this.group.add(band);
+
+    // Arche : deux montants et une traverse.
+    const arch = new THREE.Group();
+    arch.position.set(gate.x, 0, gate.z);
+    arch.rotation.y = gate.yaw;
+    const postGeo = new THREE.BoxGeometry(0.5, GATE_HEIGHT, 0.5);
+    for (const side of [1, -1]) {
+      const post = new THREE.Mesh(postGeo, frameMat);
+      // Dans le repère de l'arche, l'axe x suit la largeur de la piste.
+      post.position.set(gate.halfWidth * side, GATE_HEIGHT / 2, 0);
+      post.castShadow = true;
+      arch.add(post);
+    }
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(gate.halfWidth * 2 + 0.5, 0.7, 0.5), frameMat);
+    beam.position.set(0, GATE_HEIGHT - 0.35, 0);
+    beam.castShadow = true;
+    arch.add(beam);
+    this.group.add(arch);
+
+    this.checkpointMaterials.push([bandMat, frameMat]);
+  }
+
+  /** Colore en vert les checkpoints déjà franchis pendant le tour en cours. */
+  setCheckpointsPassed(count: number) {
+    if (count === this.checkpointsPassed) return;
+    this.checkpointsPassed = count;
+    this.checkpointMaterials.forEach((mats, i) => {
+      const color = i < count ? CHECKPOINT_PASSED : CHECKPOINT_PENDING;
+      for (const m of mats) {
+        const mat = m as THREE.MeshStandardMaterial;
+        mat.color.setHex(color);
+        if (mat.emissive) mat.emissive.setHex(color);
+      }
+    });
   }
 
   update(dt: number) {

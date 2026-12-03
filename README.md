@@ -40,6 +40,12 @@ cd client && npm install && npm run dev
 | Retry | R |
 | Panneau de réglages | T |
 
+## Chronométrage
+
+Format : **un tour, départ arrêté**. La voiture démarre sur la ligne, le chrono part à la première commande, et le tour est validé au retour sur la ligne d'arrivée — à condition d'avoir franchi les 3 checkpoints dans l'ordre (les arches bleues, qui verdissent au passage). Le meilleur temps est gardé dans le navigateur ; **R** relance une tentative.
+
+`client/src/game/timing.ts` est pur comme la physique et avance par pas fixes de 1/60 s : il pourra rejouer un enregistrement d'inputs et retrouver exactement le même temps, côté client comme côté serveur pour valider un record. Le franchissement est interpolé **à l'intérieur** du pas, donc le temps ne dépend pas de la vitesse de la machine.
+
 ## Modèle 3D de la voiture
 
 La voiture est le modèle **Low Poly F1** de *SainDeveloper*, récupéré sur [Fab](https://www.fab.com/listings/9f5e580d-e530-470e-8a16-f69dca2c19c6) (gratuit), converti du FBX vers glTF puis optimisé pour le web (textures WebP) : `client/public/models/lowpolyf1.glb`, 537 ko.
@@ -62,6 +68,7 @@ cd client && npm run test:physics
 
 ```
 client/src/game/physics.ts   Physique Rapier à pas fixe (60 Hz), sans dépendance au rendu
+client/src/game/timing.ts    Chrono : portes, checkpoints, splits (pur, rejouable)
 client/src/game/tuning.ts    Paramètres de conduite réglables (valeurs par défaut, bornes)
 client/src/game/tuning-panel.ts  Panneau de réglages en direct (touche T)
 client/src/game/input.ts     Lecture du clavier
@@ -76,7 +83,7 @@ server/sql/init.sql          Schéma de la base
 
 ## Prochaines étapes
 
-2. Régler le ressenti de conduite : réactivité, suspension, drift, manette
-3. Circuit, checkpoints et chrono
-4. Enregistrement des inputs et fantôme
-5. Routes API pour envoyer un temps et lire le classement
+- Régler le ressenti de conduite : réactivité, suspension, drift, manette
+- Enregistrement des inputs et voiture fantôme (son record, le record du circuit, un joueur du classement)
+- Identification par pseudo, envoi des temps et classement par circuit
+- Validation des temps côté serveur en rejouant les inputs
