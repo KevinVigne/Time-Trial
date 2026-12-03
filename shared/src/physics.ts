@@ -362,7 +362,10 @@ function buildSimulation(track: Track): Simulation {
         yawRate += (gripTurn - yawRate) * (1 - Math.exp(-T.yawResponse * STEP));
         // La trajectoire rejoint le nez (ou l'arrière en marche arrière), dans la limite d'adhérence
         if (speed > 0.5) {
-          const toward = fwdSpeed >= 0 ? -slip : wrapAngle(Math.PI - slip);
+          // Angle réel de la trajectoire, même à basse vitesse (`slip` vaut 0 sous 2 m/s, ce qui
+          // ferait retourner la vitesse vers l'avant en marche arrière).
+          const velSlip = wrapAngle(Math.atan2(vx, vz) - carYaw);
+          const toward = fwdSpeed >= 0 ? -velSlip : wrapAngle(Math.PI - velSlip);
           const maxTurn = (T.gripAccel / speed) * STEP;
           [vx, vz] = rotate(vx, vz, Math.max(-maxTurn, Math.min(maxTurn, toward)));
         }
