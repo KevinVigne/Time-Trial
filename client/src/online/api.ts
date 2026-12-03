@@ -28,6 +28,13 @@ export interface LeaderboardEntry {
   createdAt: string;
 }
 
+export interface Leaderboard {
+  track: string;
+  /** Empreinte des règles du serveur : si elle diffère de celle du jeu, ses rejeux ne sont pas utilisables. */
+  physics: string;
+  entries: LeaderboardEntry[];
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -77,9 +84,14 @@ export class Api {
     return this.request<RunResult>("/api/runs", { method: "POST", body: JSON.stringify({ replay }) }, token);
   }
 
-  async leaderboard(track: string, limit = 10): Promise<LeaderboardEntry[]> {
-    const res = await this.request<{ entries: LeaderboardEntry[] }>(`/api/tracks/${track}/leaderboard?limit=${limit}`);
-    return res.entries;
+  /** Classement d'un circuit, avec l'empreinte des règles du serveur. */
+  async leaderboard(track: string, limit = 10): Promise<Leaderboard> {
+    return this.request<Leaderboard>(`/api/tracks/${encodeURIComponent(track)}/leaderboard?limit=${limit}`);
+  }
+
+  /** Rejeu d'un tour du classement. */
+  async replay(runId: number): Promise<{ username: string; replay: unknown }> {
+    return this.request(`/api/runs/${runId}/replay`);
   }
 }
 

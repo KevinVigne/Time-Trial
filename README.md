@@ -39,6 +39,7 @@ Le client seul suffit pour conduire : sans serveur, les temps restent locaux.
 | Freiner, reculer | ↓ / S / Espace |
 | Tourner | ← → / Q D / A D |
 | Retry | R |
+| Choisir le fantôme (sur la ligne) | 0 à 9, ou clic |
 | Fantôme (afficher/masquer) | G |
 | Choisir un pseudo | P |
 | Panneau de réglages | T |
@@ -118,7 +119,20 @@ Un tour, **départ arrêté** : la voiture attend sur la ligne, le chrono part �
 
 ## Fantôme
 
-Le meilleur tour local est rejoué par une F1 bleue translucide, dans son **propre monde physique** : les deux voitures ne se gênent pas, et les obstacles renversés par l'une ne dévient pas l'autre. L'écart au record s'affiche à chaque checkpoint.
+Tant que la voiture attend sur la ligne, un menu en bas à gauche propose le fantôme à affronter :
+
+| Touche | Fantôme |
+| --- | --- |
+| 0 | Aucun |
+| 1 | Ton record, gardé sur cet appareil |
+| 2 | Le record du circuit |
+| 3 à 9 | Les joueurs suivants du classement |
+
+Le choix est mémorisé. Tant que tu n'as rien choisi, le jeu prend ton record s'il existe, sinon le record du circuit : un nouveau joueur a tout de suite quelqu'un à suivre. Un joueur du classement est suivi par son **pseudo** : quand il s'améliore, son fantôme suit son nouveau meilleur tour. Le classement est rafraîchi au plus toutes les 15 s, à chaque retry, et après chaque tour envoyé. Un changement demandé en plein tour attend le départ suivant.
+
+La F1 fantôme est bleue et translucide, avec le nom du pilote au-dessus. Elle roule dans son **propre monde physique** : les deux voitures ne se gênent pas, et les obstacles renversés par l'une ne dévient pas l'autre. Si elle arrive après le départ (modèle en chargement, rejeu en téléchargement), elle rattrape d'un coup les pas déjà joués et reste synchronisée.
+
+À chaque checkpoint, le HUD affiche ton écart **avec le fantôme en piste** (ou avec ton record s'il n'y en a pas). Le serveur ne stocke pas les temps de passage d'un tour : le jeu les retrouve en rejouant une fois le tour, sans affichage, au moment de le choisir (~0,2 s).
 
 ## Modèle 3D de la voiture
 
@@ -148,8 +162,7 @@ Ailleurs, indique-la avec `TEST_DATABASE_URL`.
 
 ## Prochaines étapes
 
-- Menu avant le départ pour choisir le fantôme : son record, le record du circuit, un joueur du classement
-- Classement affiché en jeu
+- Classement complet en jeu (au-delà du top 8 du menu des fantômes), avec sa propre position
 - Vérifier la reproductibilité sous Firefox et Safari (voir ci-dessous) ; au besoin, remplacer `Math.sin`, `atan2` et `hypot` par des versions déterministes
 - Manette (la quantification des commandes est déjà en place)
 - Validation des tours dans un worker, pour ne pas bloquer le serveur pendant ~200 ms

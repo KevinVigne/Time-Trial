@@ -14,6 +14,8 @@ export class KeyboardInput {
   onReset: () => void = () => {};
   onToggleGhost: () => void = () => {};
   onChoosePseudo: () => void = () => {};
+  /** Touches 0 à 9 (rangée du haut, quelle que soit la disposition du clavier, ou pavé numérique). */
+  onDigit: (digit: number) => void = () => {};
 
   constructor() {
     window.addEventListener("keydown", (e) => {
@@ -22,6 +24,8 @@ export class KeyboardInput {
       if (e.code === "KeyR" && !e.repeat) this.onReset();
       if (e.code === "KeyG" && !e.repeat) this.onToggleGhost();
       if (e.code === "KeyP" && !e.repeat) this.onChoosePseudo();
+      const digit = /^(?:Digit|Numpad)(\d)$/.exec(e.code);
+      if (digit && !e.repeat) this.onDigit(Number(digit[1]));
       this.down.add(e.code);
     });
     window.addEventListener("keyup", (e) => this.down.delete(e.code));

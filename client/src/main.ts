@@ -8,7 +8,7 @@ import { changedTuning } from "@time-trial/shared/tuning";
 import { physicsVersion } from "@time-trial/shared/version";
 import { loadBest, saveBest, type BestRun } from "./game/best-run";
 import { CarView } from "./game/car-view";
-import { Ghost } from "./game/ghost";
+import { GhostDirector } from "./game/ghost-director";
 import { KeyboardInput } from "./game/input";
 import { TrackView } from "./game/track-view";
 import { createTuningPanel, loadSavedTuning } from "./game/tuning-panel";
@@ -49,15 +49,14 @@ async function main() {
   let splitMessage = ""; // écart au record, affiché quelques secondes après un checkpoint
   let splitUntil = 0;
   let shownSplits = 0;
-  let ghost: Ghost | null = null;
-  let ghostVisible = true;
+  let director: GhostDirector | null = null; // choix et affichage du fantôme, créé avec la scène
 
   const restart = () => {
     attempt++;
     physics.reset();
     timer.reset();
     recorder.reset();
-    ghost?.restart();
+    director?.restart();
     result = "";
     onlineMessage = "";
     splitMessage = "";
@@ -65,7 +64,10 @@ async function main() {
   };
   input.onReset = restart;
   input.onToggleGhost = () => {
-    ghostVisible = !ghostVisible;
+    if (director) director.visible = !director.visible;
+  };
+  input.onDigit = (digit) => {
+    if (timer.state.phase === "ready") director?.selectDigit(digit);
   };
   const askPseudo = async () => {
     const chosen = await choosePseudo(api);
@@ -105,6 +107,7 @@ async function main() {
     try {
       const res = await api.submitRun(session.token, replay);
       if (sentFor === attempt) onlineMessage = describeResult(res);
+      director?.boardChanged();
       apiOnline = true;
     } catch (err) {
       if (sentFor !== attempt) return;
@@ -166,15 +169,16 @@ async function main() {
   // Le modèle arrive en arrière-plan : le jeu est jouable avec les formes simples en attendant.
   void car.loadModel();
 
-  /** Prépare le fantôme (second monde physique) et lui donne le tour à rejouer. */
-  async function loadGhost(replay: Replay) {
-    if (!ghost) {
-      ghost = await Ghost.create(track);
-      scene.add(ghost.view.group);
-    }
-    ghost.setReplay(replay);
-  }
-  if (best?.replay) void loadGhost(best.replay);
+  director = new GhostDirector({
+    api,
+    track,
+    trackSlug: TRACK_SLUG,
+    rules,
+    scene,
+    localBest: () => best,
+    username: () => session?.username ?? null,
+  });
+  void director.start();
 
   window.addEventListener("resize", () => {
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -226,7 +230,7 @@ async function main() {
       // avance en même temps. Avant le départ, la physique reste figée.
       if (stepRun(physics, timer, command)) {
         recorder.record(command);
-        ghost?.step();
+        director?.step();
       }
       acc -= STEP;
     }
@@ -244,7 +248,7 @@ async function main() {
           result = best === null ? "Premier temps !" : `Record battu ! ${formatDelta(time - best.timeMs)}`;
           best = { timeMs: time, splits: run.splits, replay };
           saveBest(TRACK_SLUG, best);
-          void loadGhost(replay);
+          director?.localBestChanged();
         } else {
           result = `${formatDelta(time - best.timeMs)} du record`;
         }
@@ -255,17 +259,17 @@ async function main() {
     // Écart au record au passage de chaque checkpoint, affiché quelques secondes.
     if (run.splits.length > shownSplits) {
       shownSplits = run.splits.length;
-      const reference = best?.splits[shownSplits - 1];
+      // Écart au fantôme en piste, ou à défaut au record local.
+      const against = director?.current;
+      const reference = (against ? against.splits : best?.splits)?.[shownSplits - 1];
       if (reference != null) {
-        splitMessage = formatDelta(run.splits[shownSplits - 1] - reference);
+        const who = against ? against.label : "ton record";
+        splitMessage = `${formatDelta(run.splits[shownSplits - 1] - reference)} sur ${who}`;
         splitUntil = now + 2500;
       }
     }
     car.update();
-    if (ghost) {
-      ghost.update();
-      ghost.view.group.visible = ghostVisible && ghost.hasReplay;
-    }
+    director?.update(run.phase === "ready");
     trackView.setCheckpointsPassed(run.checkpointsPassed);
     trackView.update(dt);
     updateCamera(dt);
@@ -284,7 +288,10 @@ async function main() {
     if (run.phase === "ready") lines.push("Accélère pour lancer le chrono");
     if (run.phase === "finished") lines.push(`Tour bouclé · ${result} · R pour rejouer`);
     if (onlineMessage) lines.push(onlineMessage);
-    if (ghost?.hasReplay) lines.push(`Fantôme : ${ghostVisible ? formatTime(ghost.timeMs) : "masqué"}`);
+    const ghost = director?.current;
+    if (ghost) {
+      lines.push(`Fantôme : ${director!.visible ? `${ghost.description} · ${formatTime(ghost.timeMs)}` : "masqué (G)"}`);
+    }
     if (Object.keys(changedTuning()).length > 0) lines.push("Réglages modifiés : tours hors classement");
     const online = apiOnline === null ? "…" : apiOnline ? "en ligne" : "hors ligne";
     lines.push(
