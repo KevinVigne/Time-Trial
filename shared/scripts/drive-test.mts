@@ -15,7 +15,7 @@ import { RunTimer, formatTime, gateCrossing } from "../src/timing.ts";
 import { ReplayPlayer, ReplayRecorder, isReplay, quantizeInput, type Replay } from "../src/replay.ts";
 import { simulateRun, stepRun } from "../src/simulate.ts";
 import { physicsVersion } from "../src/version.ts";
-import { playLap as playLapOn, type LapOptions } from "../src/testing/autopilot.ts";
+import { autopilot, playLap as playLapOn, type LapOptions } from "../src/testing/autopilot.ts";
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = "") {
@@ -88,7 +88,7 @@ check("marche arrière en braquant", p.speedKmh() > 15, `(${p.speedKmh().toFixed
 
 // Repères Trackmania 2020, mesurés sur un terrain plat sans murs (les lignes droites
 // du circuit sont trop courtes pour atteindre 300 km/h).
-const openGround = () => createPhysics({ ...track, walls: [], obstacles: [], boostPads: [] });
+const openGround = () => createPhysics({ ...track, bordered: false, obstacles: [], boostPads: [] });
 p = await openGround();
 let t100 = -1;
 for (let i = 0; i < 300 && t100 < 0; i++) {
@@ -257,6 +257,43 @@ check(
 // L'empreinte des règles suit les réglages par défaut.
 const v1 = physicsVersion(createTestTrack());
 check("empreinte stable", v1 === physicsVersion(createTestTrack()), `(${v1})`);
+
+section("Respawn au dernier checkpoint");
+{
+  const p = await createPhysics(track);
+  const timer = new RunTimer(track);
+  const rec = new ReplayRecorder();
+  const pilot = autopilot(track);
+  let respawned = false;
+  let afterCp = 0;
+  let timeBefore = 0;
+  let distAfter = Infinity;
+  for (let i = 0; i < 60 * 90 && timer.state.phase !== "finished"; i++) {
+    let cmd = quantizeInput(pilot(p));
+    if (timer.state.checkpointsPassed === 1 && !respawned && ++afterCp === 120) {
+      cmd = quantizeInput({ ...cmd, respawn: true });
+      respawned = true;
+      timeBefore = timer.state.timeMs;
+    }
+    if (stepRun(p, timer, cmd)) rec.record(cmd);
+    if (respawned && distAfter === Infinity) {
+      const t = p.chassis.translation();
+      const cp = track.checkpoints[0];
+      distAfter = Math.hypot(t.x - cp.x, t.z - cp.z);
+      check("le chrono continue pendant le respawn", timer.state.timeMs > timeBefore);
+    }
+  }
+  check("respawn sur le dernier checkpoint", distAfter < 3, `(${distAfter.toFixed(1)} m du checkpoint)`);
+  check("tour bouclé après un respawn", timer.state.phase === "finished", `(${formatTime(timer.state.lastRunMs ?? null)})`);
+  const replay = rec.finish(timer.state.lastRunMs ?? 0, "first-steps", physicsVersion(track));
+  const again = await simulateRun(track, replay);
+  check("un tour avec respawn se rejoue à l'identique", again.finished && again.timeMs === timer.state.lastRunMs, `(${formatTime(again.timeMs)})`);
+  const back = new ReplayPlayer(replay);
+  let found = false;
+  while (back.running) if (back.next().respawn) found = true;
+  check("le respawn est enregistré dans le rejeu", found);
+  p.dispose();
+}
 
 section("Col des Lacets : relief, virages relevés, saut, pont");
 const lacets = createLacetsTrack();

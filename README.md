@@ -38,7 +38,9 @@ Le client seul suffit pour conduire : sans serveur, les temps restent locaux.
 | Accélérer | ↑ / Z (W en QWERTY) |
 | Freiner, reculer | ↓ / S / Espace |
 | Tourner | ← → / Q D (A D en QWERTY) |
+| Repartir du dernier checkpoint | Retour arrière / Entrée |
 | Recommencer | R |
+| Changer de caméra | C |
 | Choisir le fantôme (sur la ligne) | 0 à 9, ou clic |
 | Fantôme (afficher/masquer) | G |
 | Choisir un pseudo | P |
@@ -55,9 +57,19 @@ Toutes les touches se changent dans **Options → Touches** (trois touches par a
 | Carte | Longueur | Relief | Particularités |
 | --- | --- | --- | --- |
 | First Steps | 1,67 km | plat | longues lignes droites, chicane, épingle à drifter |
-| Col des Lacets | 1,75 km | 29 m de dénivelé | épingles relevées à 20° en montée, tremplin (≈ 2 s de vol), spirale relevée de 450° qui passe sous elle-même, 4 checkpoints |
+| Col des Lacets | 1,75 km | 29 m de dénivelé | épingles relevées à 16° en montée, tremplin (≈ 2 s de vol), spirale relevée de 450° qui passe sous elle-même, 4 checkpoints |
 
-**Relief dans le moteur** : chaque segment de circuit peut monter ou descendre (`rise`, pente adoucie ou cassure nette avec `linear`) et les virages être relevés (`bank`). Les murs suivent la pente et le dévers ; la route en relief a sa propre surface physique (le sol plat est descendu à −3 m) ; les portes ne comptent qu'à hauteur de route (passer sous un pont ne valide pas le checkpoint du dessus). La conduite se calcule dans le plan de la route, et la voiture reste collée au revêtement (alignement sur la normale de la route, appui aérodynamique, remise à plat en l'air).
+Sous les cartes, le **classement en ligne** : le top 10 de chaque carte (onglet par carte), avec l'écart au premier et ta ligne surlignée. Il est relu à chaque retour au menu.
+
+**Virages lisses et bordures** : les virages sont découpés au plus tous les 1,5° (et 1 m), la route et les bordures ont des normales lissées, et le dévers monte progressivement. Les anciens murs (pavés alignés, en dents de scie dans les courbes) sont remplacés par des **bordures continues façon Trackmania** : rouge et crème dans les virages, béton en ligne droite. Côté physique, la bordure est un mur vertical continu de 2,2 m (maillage lissé, sans frottement) : la voiture **glisse le long** et se réaligne au lieu d'accrocher ou de rebondir. Les rayons de suspension ignorent les bordures, pour ne pas « monter » dessus.
+
+**Relief dans le moteur** : chaque segment de circuit peut monter ou descendre (`rise`, pente adoucie ou cassure nette avec `linear`) et les virages être relevés (`bank`). Les bordures suivent la pente et le dévers ; la route en relief a sa propre surface physique (le sol plat est descendu à −3 m) ; les portes ne comptent qu'à hauteur de route (passer sous un pont ne valide pas le checkpoint du dessus). La conduite se calcule dans le plan de la route, et la voiture reste collée au revêtement (alignement sur la normale de la route, appui aérodynamique, remise à plat en l'air).
+
+## Respawn et caméras
+
+**Respawn** (Retour arrière ou Entrée) : comme dans Trackmania 2020, la voiture repart du dernier checkpoint franchi, avec la vitesse qu'elle avait en le passant (avant le premier checkpoint : retour au départ, arrêté). Le chrono continue. Le respawn est enregistré dans le rejeu (la valeur 255 de l'octet de direction, libre jusqu'ici : le format reste à 3 octets par pas), donc le serveur et les fantômes le rejouent à l'identique.
+
+**Caméras** (C, ou Options → Jeu → Affichage) : Poursuite, Proche, Lointaine et Capot. Le choix est mémorisé dans le navigateur. En vue capot, la vitesse sur l'aileron est masquée.
 
 ## Voiture et skin
 
@@ -125,7 +137,7 @@ Le circuit de test fait **1,7 km** (lignes droites de 300 m, courbe rapide, chic
 ```
 shared/   Code du jeu commun au client et au serveur (aucune dépendance au navigateur)
   src/physics.ts      Physique Rapier à pas fixe (60 Hz), reproductible au bit près
-  src/track.ts        Circuit : tracé, murs, obstacles, boosts, checkpoints
+  src/track.ts        Circuit : tracé, bordures, obstacles, boosts, checkpoints
   src/timing.ts       Chrono : portes, checkpoints, splits
   src/replay.ts       Enregistrement des commandes (3 octets par pas)
   src/simulate.ts     Déroulement d'un tour pas à pas — LA fonction partagée client/serveur
@@ -269,7 +281,7 @@ Ailleurs, indique-la avec `TEST_DATABASE_URL`.
 
 ## Prochaines étapes
 
-- Classement complet en jeu (au-delà du top 8 du menu des fantômes), avec sa propre position
+- Position du joueur dans le classement quand il est hors du top 10
 - Vérifier la reproductibilité sous Firefox et Safari (voir ci-dessous) ; au besoin, remplacer `Math.sin`, `atan2` et `hypot` par des versions déterministes
 - Manette (la quantification des commandes est déjà en place)
 - Validation des tours dans un worker, pour ne pas bloquer le serveur pendant ~200 ms

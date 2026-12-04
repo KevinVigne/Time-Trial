@@ -360,3 +360,12 @@
   background: linear-gradient(90deg, transparent 40%, rgba(8, 12, 20, 0.45));
   backdrop-filter: none;
 }
+
+/* Choix de caméra, sur la même ligne que son libellé */
+.om-camera {
+  flex: 2.2;
+}
+.om-camera .om-segment {
+  min-height: 28px;
+  font-size: 12px;
+}

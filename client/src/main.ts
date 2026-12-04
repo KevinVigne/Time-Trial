@@ -18,6 +18,7 @@ import { CarView } from "./game/car-view";
 import { GhostDirector } from "./game/ghost-director";
 import { createStage } from "./game/stage";
 import { CAR_MODELS, loadCarModel, saveCarModel } from "./game/car-models";
+import { CAMERA_MODES, loadCameraMode, saveCameraMode } from "./game/cameras";
 import { HitboxView } from "./game/hitbox-view";
 import { loadSkin, saveSkin } from "./game/skin";
 import { KeyboardInput } from "./game/input";
@@ -65,6 +66,9 @@ function describeResult(r: RunResult): string {
 /** Où afficher la vitesse sur la voiture : juste au-dessus de l'aileron arrière (repère du corps). */
 const REAR_WING = HITBOXES.find((b) => b.name === "aileron arrière")!;
 const REAR_SPEED_ANCHOR = new THREE.Vector3(0, REAR_WING.y + REAR_WING.hy + 0.12, REAR_WING.z - REAR_WING.hz);
+/** Vue capot : œil juste devant le pilote (repère du corps), regard loin devant. */
+const HOOD_EYE = new THREE.Vector3(0, 0.62, 0.9);
+const HOOD_LOOK = new THREE.Vector3(0, 0.35, 30);
 
 async function main() {
   // Réglages de conduite : valeurs par défaut tant que le serveur n'a pas confirmé un admin
@@ -143,6 +147,15 @@ async function main() {
   input.onChoosePseudo = () => {
     if (!menu.isOpen && !home.isOpen) void askPseudo();
   };
+  let cameraMode = loadCameraMode();
+  const setCameraMode = (mode: (typeof CAMERA_MODES)[number]) => {
+    cameraMode = mode;
+    saveCameraMode(mode);
+  };
+  input.onCycleCamera = () => {
+    if (menu.isOpen || home.isOpen) return;
+    setCameraMode(CAMERA_MODES[(CAMERA_MODES.indexOf(cameraMode) + 1) % CAMERA_MODES.length]);
+  };
   input.onToggleTuning = () => {
     if (!menu.isOpen && !home.isOpen) tuningPanel.toggle(); // sans effet si le joueur n'est pas admin
   };
@@ -157,7 +170,7 @@ async function main() {
   /** Rappel des principales touches, en bas à gauche, selon les touches choisies. */
   const keysHint = () => {
     const k = (a: Parameters<typeof bindings.keys>[0]) => (bindings.keys(a)[0] ? keyName(bindings.keys(a)[0]) : "—");
-    hud.setKeysHint(`Échap options · ${k("restart")} recommencer · ${k("ghost")} fantôme`, k("restart"));
+    hud.setKeysHint(`Échap options · ${k("respawn")} checkpoint · ${k("restart")} recommencer · ${k("camera")} caméra · ${k("ghost")} fantôme`, k("restart"));
   };
   bindings.onChange(keysHint);
   keysHint();
@@ -214,6 +227,7 @@ async function main() {
       setVisible: (on) => (hitboxView.group.visible = on),
     },
     car: carActions,
+    camera: { modes: CAMERA_MODES, current: () => cameraMode, set: setCameraMode },
     bindings,
     onCapture: (capturing) => {
       input.enabled = !capturing;
@@ -251,15 +265,15 @@ async function main() {
       location.href = `${location.pathname}?piste=${encodeURIComponent(slug)}`;
     },
     car: carActions,
-    onlineRecord: async (slug) => {
+    onlineBoard: async (slug) => {
       try {
-        const board = await api.leaderboard(slug, 1);
-        const top = board.entries[0];
-        return top ? { username: top.username, timeMs: top.timeMs } : null;
+        const board = await api.leaderboard(slug, 10);
+        return board.entries.map((e) => ({ username: e.username, timeMs: e.timeMs }));
       } catch {
         return null;
       }
     },
+    username: () => session?.username ?? null,
     onOpenChange: (open) => {
       updatePause();
       if (!open) camera.clearViewOffset();
@@ -367,14 +381,25 @@ async function main() {
     const diff = Math.atan2(Math.sin(targetYaw - camYaw), Math.cos(targetYaw - camYaw));
     camYaw += diff * (1 - Math.exp(-5 * dt));
 
-    desired.set(-Math.sin(camYaw) * 8, 3.2, -Math.cos(camYaw) * 8).add(car.group.position);
-    // Suivi serré : à 300 km/h, un suivi plus lâche laisserait la caméra loin derrière.
-    camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
-    camTarget.copy(car.group.position).add(new THREE.Vector3(0, 1, 0));
-    camera.lookAt(camTarget);
+    if (cameraMode.id === "hood") {
+      // Vue capot : fixée sur la voiture, juste devant le pilote, regard vers l'avant.
+      // Matrice recalculée tout de suite : celle du rendu précédent serait un pas en retard.
+      car.group.updateMatrixWorld();
+      camera.position.copy(HOOD_EYE).applyMatrix4(car.group.matrixWorld);
+      camTarget.copy(HOOD_LOOK).applyMatrix4(car.group.matrixWorld);
+      camera.up.set(0, 1, 0);
+      camera.lookAt(camTarget);
+    } else {
+      const { distance, height } = cameraMode;
+      desired.set(-Math.sin(camYaw) * distance, height, -Math.cos(camYaw) * distance).add(car.group.position);
+      // Suivi serré : à 300 km/h, un suivi plus lâche laisserait la caméra loin derrière.
+      camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
+      camTarget.copy(car.group.position).add(new THREE.Vector3(0, 1, 0));
+      camera.lookAt(camTarget);
+    }
 
     // Champ de vision qui s'élargit avec la vitesse et le boost
-    const fov = 70 + Math.min(tel.speedKmh, 450) * 0.035 + (tel.boost > 0 ? 6 : 0);
+    const fov = cameraMode.fov + Math.min(tel.speedKmh, 450) * 0.035 + (tel.boost > 0 ? 6 : 0);
     camera.fov += (fov - camera.fov) * (1 - Math.exp(-4 * dt));
     camera.updateProjectionMatrix();
 
@@ -471,7 +496,9 @@ async function main() {
     if (home.isOpen) homeCamera(dt);
     else updateCamera(dt);
     renderer.render(scene, camera);
-    hud.setRearSpeed(run.phase === "running" ? rearSpeedPosition() : null, physics.telemetry().speedKmh);
+    // Vitesse sur l'aileron : seulement vue de derrière (pas en vue capot)
+    const showRear = run.phase === "running" && cameraMode.id !== "hood";
+    hud.setRearSpeed(showRear ? rearSpeedPosition() : null, physics.telemetry().speedKmh);
 
     const tel = physics.telemetry();
     const ghost = director?.current ?? null;

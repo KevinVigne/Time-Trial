@@ -19,6 +19,11 @@ import { NO_INPUT } from "./physics";
 export const REPLAY_VERSION = 2;
 const BYTES_PER_STEP = 3;
 const STEER_CENTER = 127;
+/**
+ * La direction n'occupe que 0..254 : la valeur 255 marque un respawn (direction neutre ce
+ * pas-là). Le format reste à 3 octets par pas, et les anciens rejeux se relisent tels quels.
+ */
+const RESPAWN = 255;
 
 export interface Replay {
   version: number;
@@ -50,11 +55,13 @@ const decodeSteer = (b: number) => (b - STEER_CENTER) / STEER_CENTER;
  * le mur. Au clavier les valeurs sont déjà 0, 1 ou -1 ; à la manette, c'est indispensable.
  */
 export function quantizeInput(input: CarInput): CarInput {
-  return {
+  const q: CarInput = {
     throttle: decodeThrottle(encodeThrottle(input.throttle)),
     brake: decodeThrottle(encodeThrottle(input.brake)),
-    steer: decodeSteer(encodeSteer(input.steer)),
+    steer: input.respawn ? 0 : decodeSteer(encodeSteer(input.steer)),
   };
+  if (input.respawn) q.respawn = true;
+  return q;
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -80,7 +87,11 @@ export class ReplayRecorder {
 
   /** Enregistre la commande d'un pas. Elle doit déjà être passée par `quantizeInput`. */
   record(input: CarInput) {
-    this.steps.push(encodeThrottle(input.throttle), encodeThrottle(input.brake), encodeSteer(input.steer));
+    this.steps.push(
+      encodeThrottle(input.throttle),
+      encodeThrottle(input.brake),
+      input.respawn ? RESPAWN : encodeSteer(input.steer),
+    );
   }
 
   get stepCount() {
@@ -127,11 +138,14 @@ export class ReplayPlayer {
     if (!this.running) return NO_INPUT;
     const o = this.index * BYTES_PER_STEP;
     this.index++;
-    return {
+    const steer = this.bytes[o + 2];
+    const input: CarInput = {
       throttle: decodeThrottle(this.bytes[o]),
       brake: decodeThrottle(this.bytes[o + 1]),
-      steer: decodeSteer(this.bytes[o + 2]),
+      steer: steer === RESPAWN ? 0 : decodeSteer(steer),
     };
+    if (steer === RESPAWN) input.respawn = true;
+    return input;
   }
 }
 

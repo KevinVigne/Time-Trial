@@ -22,6 +22,11 @@ export interface OptionsMenuActions {
   skids: { visible: () => boolean; setVisible(on: boolean): void };
   hitbox: { visible: () => boolean; setVisible(on: boolean): void };
   car: CarActions;
+  camera: {
+    modes: readonly { id: string; label: string }[];
+    current(): { id: string };
+    set(mode: { id: string; label: string }): void;
+  };
   bindings: KeyBindings;
   /** Pendant la saisie d'une touche, le jeu doit ignorer le clavier. */
   onCapture(capturing: boolean): void;
@@ -67,6 +72,11 @@ export class OptionsMenu {
   private tabs: { button: HTMLButtonElement; panel: HTMLElement }[] = [];
   /** Met à jour les contrôles de l'onglet Voiture (après un clic sur une livrée…). */
   private refreshCar: () => void = () => {};
+  private cameraButtons: { id: string; b: HTMLButtonElement }[] = [];
+  private refreshCamera() {
+    const id = this.actions.camera.current().id;
+    for (const { id: m, b } of this.cameraButtons) b.setAttribute("aria-checked", String(m === id));
+  }
   private openState = false;
   private admin = false;
   /** Saisie d'une nouvelle touche en cours : action et emplacement. */
@@ -166,6 +176,21 @@ export class OptionsMenu {
 
     const display = el("section", "om-section", gamePanel);
     el("h3", "", display).textContent = "Affichage";
+    const camRow = el("div", "om-row", display);
+    el("span", "", camRow).textContent = "Caméra";
+    const camBar = el("div", "om-segments om-camera", camRow);
+    camBar.setAttribute("role", "radiogroup");
+    this.cameraButtons = actions.camera.modes.map((mode) => {
+      const b = el("button", "om-segment", camBar);
+      b.type = "button";
+      b.setAttribute("role", "radio");
+      b.textContent = mode.label;
+      b.addEventListener("click", () => {
+        actions.camera.set(mode as never);
+        this.refreshCamera();
+      });
+      return { id: mode.id, b };
+    });
     this.ghostSwitch = toggle(display, "Fantôme", actions.ghost.visible(), (on) => actions.ghost.setVisible(on));
     this.skidSwitch = toggle(display, "Traces de pneus", actions.skids.visible(), (on) => actions.skids.setVisible(on));
 
@@ -219,7 +244,7 @@ export class OptionsMenu {
         const { action: target, slot } = this.capture;
         if (e.code === "Escape") {
           this.notice.textContent = "";
-        } else if (e.code === "Delete" || e.code === "Backspace") {
+        } else if (e.code === "Delete") {
           actions.bindings.clear(target, slot);
           this.notice.textContent = "";
         } else if (RESERVED.has(e.code)) {
@@ -331,6 +356,7 @@ export class OptionsMenu {
     this.soundSwitch.checked = this.actions.sound.enabled;
     this.hitboxSwitch.checked = this.actions.hitbox.visible();
     this.refreshCar();
+    this.refreshCamera();
     this.overlay.hidden = false;
     this.overlay.querySelector<HTMLButtonElement>(".om-button.primary")?.focus();
     this.actions.onOpenChange(true);

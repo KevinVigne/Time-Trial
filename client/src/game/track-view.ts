@@ -2,7 +2,8 @@ import * as THREE from "three";
 import type { Physics } from "@time-trial/shared/physics";
 import { GROUND_UNDER_ELEVATED } from "@time-trial/shared/physics";
 import type { Gate, Obstacle, Sample, Track } from "@time-trial/shared/track";
-import { lateralPoint } from "@time-trial/shared/track";
+import { BORDER_PROFILE, BORDER_WIDTH, lateralPoint, ribbon, roadNormal } from "@time-trial/shared/track";
+import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { DECOR, GAME, LIGHT } from "./art";
 
 const css = (hex: number) => `#${hex.toString(16).padStart(6, "0")}`;
@@ -10,6 +11,8 @@ const CHECKER_DARK = css(GAME.checkerDark);
 const CHECKER_LIGHT = css(GAME.kerbCream);
 const BOOST_GROUND = "#2b2a30";
 const BOOST_CHEVRON = css(GAME.signalYellow);
+/** Longueur d'un bloc rouge ou crème des vibreurs et des bordures (m). */
+const KERB_BLOCK = 3;
 
 /**
  * Bande de sol entre deux décalages latéraux, le long de la ligne centrale.
@@ -25,11 +28,18 @@ function strip(
 ): THREE.BufferGeometry {
   const pos: number[] = [];
   const col: number[] = [];
+  const nor: number[] = [];
   // Point de la surface (pente et dévers compris), relevé de `y` pour passer au-dessus
   const point = (s: Sample, lat: number) => {
     const p = lateralPoint(s, lat);
     return [p.x, p.y + y, p.z];
   };
+  // Normale de la route à chaque échantillon (moyenne des deux voisins) : ombrage lisse,
+  // sans facettes d'un tronçon à l'autre.
+  const normals = samples.map((_, i) => {
+    const n = roadNormal(samples[Math.max(0, i - 1)], samples[Math.min(samples.length - 1, i + 1)]);
+    return [n.x, n.y, n.z];
+  });
   for (let i = 0; i < samples.length - 1; i++) {
     if (!filter(i)) continue;
     const a = samples[i];
@@ -41,6 +51,9 @@ function strip(
     // Ordre des sommets choisi pour que la normale pointe vers le haut quel que soit le signe
     if (latA > latB) pos.push(...a1, ...a2, ...b1, ...b1, ...a2, ...b2);
     else pos.push(...a2, ...a1, ...b2, ...b2, ...a1, ...b1);
+    const na = normals[i];
+    const nb = normals[i + 1];
+    nor.push(...na, ...na, ...nb, ...nb, ...na, ...nb);
     if (color) {
       const c = color(i);
       for (let k = 0; k < 6; k++) col.push(c.r, c.g, c.b);
@@ -49,7 +62,7 @@ function strip(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   if (color) geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-  geo.computeVertexNormals();
+  geo.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
   return geo;
 }
 
@@ -176,7 +189,7 @@ export class TrackView {
           side * (hw - 1),
           0.05,
           (i) => samples[i + 1].curved,
-          (i) => (i % 2 === 0 ? red : white),
+          (i) => (Math.floor(samples[i].s / KERB_BLOCK) % 2 === 0 ? red : white),
         ),
         kerbMat,
       );
@@ -204,28 +217,28 @@ export class TrackView {
     // Checkpoints : une bande au sol entre deux poteaux, qui verdissent au passage.
     for (const gate of track.checkpoints) this.addCheckpoint(gate);
 
-    // Murs (instanciés) : rouge/crème dans les virages, béton crème en ligne droite
-    const wallMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshStandardMaterial({ roughness: 0.8 }),
-      track.walls.length,
-    );
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
+    // Bordures style Trackmania : un ruban continu de chaque côté (face inclinée, dessus
+    // arrondi, flanc). Rouge/crème par blocs dans les virages, béton crème en ligne droite.
+    const borderMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
     const concrete = new THREE.Color(DECOR.concrete);
-    track.walls.forEach((w, i) => {
-      q.set(w.q.x, w.q.y, w.q.z, w.q.w); // pente et dévers compris
-      m.compose(
-        new THREE.Vector3(w.x, w.y, w.z),
-        q,
-        new THREE.Vector3(track.wallThickness, track.wallHeight, w.halfLength * 2),
-      );
-      wallMesh.setMatrixAt(i, m);
-      wallMesh.setColorAt(i, w.curved ? (Math.floor(i / 2) % 2 ? red : white) : concrete);
-    });
-    wallMesh.castShadow = true;
-    wallMesh.receiveShadow = true;
-    this.group.add(wallMesh);
+    for (const side of [1, -1] as const) {
+      const { vertices, indices } = ribbon(samples, BORDER_PROFILE, side, hw);
+      const m = BORDER_PROFILE.length;
+      const colors: number[] = [];
+      for (const p of samples) {
+        const c = p.curved ? (Math.floor(p.s / KERB_BLOCK) % 2 === 0 ? red : white) : concrete;
+        for (let k = 0; k < m; k++) colors.push(c.r, c.g, c.b);
+      }
+      let geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+      geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+      geo.setIndex(indices);
+      geo = toCreasedNormals(geo, Math.PI / 5); // arêtes du profil nettes, courbe de la piste lisse
+      const border = new THREE.Mesh(geo, borderMat);
+      border.castShadow = true;
+      border.receiveShadow = true;
+      this.group.add(border);
+    }
 
     // Parties surélevées : tablier sous la route et piliers jusqu'au sol
     if (track.elevated) this.addSupports(track);
@@ -285,7 +298,7 @@ export class TrackView {
    */
   private addSupports(track: Track) {
     const { samples } = track;
-    const half = track.width / 2 + track.wallThickness;
+    const half = track.width / 2 + BORDER_WIDTH;
     const ground = GROUND_UNDER_ELEVATED;
     const deckMat = new THREE.MeshStandardMaterial({ color: DECOR.concrete, roughness: 0.85 });
     const pos: number[] = [];
@@ -294,15 +307,12 @@ export class TrackView {
       const v = lateralPoint(p, lat);
       return [v.x, v.y + dy, v.z];
     };
-    const DECK = 0.8;
+    const DECK = 0.9; // jusqu'au bas du flanc des bordures
     for (let i = 0; i < samples.length - 1; i++) {
       const a = samples[i];
       const b = samples[i + 1];
       if (Math.min(a.y, b.y) - ground < 0.5) continue;
-      // Flancs extérieurs, sous les murs
-      quad(at(a, half, 0), at(b, half, 0), at(a, half, -DECK), at(b, half, -DECK));
-      quad(at(b, -half, 0), at(a, -half, 0), at(b, -half, -DECK), at(a, -half, -DECK));
-      // Dessous
+      // Dessous (les flancs sont ceux des bordures)
       quad(at(a, half, -DECK), at(b, half, -DECK), at(a, -half, -DECK), at(b, -half, -DECK));
     }
     const deckGeo = new THREE.BufferGeometry();

@@ -6,7 +6,7 @@ import { buildCarPicker, type CarActions } from "./car-picker";
 /**
  * Menu d'accueil, affiché à l'arrivée sur le site :
  *  - au centre, le choix des cartes (plan vu du dessus coloré par l'altitude, longueur,
- *    dénivelé, records) ;
+ *    dénivelé, records), et sous elles le classement en ligne (top 10) de la carte choisie ;
  *  - à droite, le style du véhicule, avec la voiture qui tourne au-dessus ;
  *  - en bas à droite, l'engrenage des options (bouton commun à tout le jeu).
  * Le jeu est en pause tant que le menu est ouvert.
@@ -21,16 +21,21 @@ export interface MenuTrack {
   bestMs: number | null;
 }
 
+export interface BoardEntry {
+  username: string;
+  timeMs: number;
+}
+
 export interface MainMenuActions {
   tracks: MenuTrack[];
   /** Circuit chargé en ce moment (le jouer ne recharge pas la page). */
   current: string;
   play(slug: string): void;
   car: CarActions;
-  /** Meilleur temps en ligne d'un circuit (null si aucun ou serveur injoignable). */
-  onlineRecord(
-    slug: string,
-  ): Promise<{ username: string; timeMs: number } | null>;
+  /** Top 10 en ligne d'un circuit (null si le serveur est injoignable). */
+  onlineBoard(slug: string): Promise<BoardEntry[] | null>;
+  /** Pseudo du joueur connecté, pour surligner sa ligne du classement. */
+  username(): string | null;
   onOpenChange(open: boolean): void;
 }
 
@@ -179,15 +184,35 @@ export class MainMenu {
       mine.textContent = `Ton record : ${info.bestMs != null ? formatTime(info.bestMs) : "aucun"}`;
       const online = el("span", "", records);
       online.textContent = "Record en ligne : …";
-      void actions.onlineRecord(info.slug).then((r) => {
-        online.textContent = r
-          ? `Record en ligne : ${formatTime(r.timeMs)} (${r.username})`
-          : "Record en ligne : aucun";
+      void this.board(info.slug).then((b) => {
+        const r = b?.[0];
+        online.textContent = b === null
+          ? "Record en ligne : hors ligne"
+          : r
+            ? `Record en ligne : ${formatTime(r.timeMs)} (${r.username})`
+            : "Record en ligne : aucun";
       });
       el("span", "mm-play", body).textContent = "Jouer";
       card.setAttribute("aria-label", `Jouer sur ${info.name}`);
       card.addEventListener("click", () => actions.play(info.slug));
     }
+
+    // --- Classement en ligne, carte par carte ---
+    const lb = el("section", "panel mm-board", center);
+    const lbHead = el("div", "mm-board-head", lb);
+    el("h2", "mm-title", lbHead).textContent = "Classement";
+    const tabs = el("div", "mm-board-tabs", lbHead);
+    tabs.setAttribute("role", "tablist");
+    this.boardList = el("ol", "mm-board-list", lb);
+    for (const info of actions.tracks) {
+      const tab = el("button", "mm-board-tab", tabs);
+      tab.type = "button";
+      tab.setAttribute("role", "tab");
+      tab.textContent = info.name;
+      tab.addEventListener("click", () => this.showBoard(info.slug));
+      this.boardTabs.set(info.slug, tab);
+    }
+    this.boardSlug = actions.current;
 
     // --- Droite : style du véhicule (la voiture tourne dans l'espace au-dessus) ---
     const side = el("aside", "mm-side", this.root);
@@ -195,6 +220,45 @@ export class MainMenu {
     const panel = el("div", "panel mm-car", side);
     el("h2", "mm-title", panel).textContent = "Ton véhicule";
     this.refreshCar = buildCarPicker(panel, actions.car);
+  }
+
+  private boardCache = new Map<string, Promise<BoardEntry[] | null>>();
+  private boardTabs = new Map<string, HTMLButtonElement>();
+  private boardList: HTMLOListElement;
+  private boardSlug: string;
+
+  private board(slug: string) {
+    let p = this.boardCache.get(slug);
+    if (!p) {
+      p = this.actions.onlineBoard(slug);
+      this.boardCache.set(slug, p);
+    }
+    return p;
+  }
+
+  private showBoard(slug: string) {
+    this.boardSlug = slug;
+    for (const [s, tab] of this.boardTabs) tab.setAttribute("aria-selected", String(s === slug));
+    const list = this.boardList;
+    list.replaceChildren();
+    const note = (text: string) => (el("li", "mm-board-note", list).textContent = text);
+    note("Chargement…");
+    void this.board(slug).then((entries) => {
+      if (this.boardSlug !== slug) return;
+      list.replaceChildren();
+      if (entries === null) return void note("Serveur injoignable : classement indisponible.");
+      if (entries.length === 0) return void note("Aucun temps pour l'instant : sois le premier !");
+      const me = this.actions.username();
+      const best = entries[0].timeMs;
+      entries.forEach((e, i) => {
+        const li = el("li", "mm-board-row", list);
+        li.classList.toggle("me", e.username === me);
+        el("span", "mm-board-rank", li).textContent = String(i + 1);
+        el("span", "mm-board-name", li).textContent = e.username;
+        el("span", "mm-board-time", li).textContent = formatTime(e.timeMs);
+        el("span", "mm-board-gap", li).textContent = i === 0 ? "" : `+${((e.timeMs - best) / 1000).toFixed(3)}`;
+      });
+    });
   }
 
   get isOpen() {
@@ -205,6 +269,9 @@ export class MainMenu {
     if (this.openState) return;
     this.openState = true;
     this.refreshCar();
+    // Classement relu à chaque ouverture (un nouveau record a pu tomber)
+    this.boardCache.clear();
+    this.showBoard(this.boardSlug);
     this.root.hidden = false;
     document.body.classList.add("at-home");
     this.actions.onOpenChange(true);

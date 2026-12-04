@@ -10,7 +10,7 @@
  */
 import type { CarInput } from "./physics";
 import { STEP } from "./physics";
-import { forwardOf, leftOf, type Gate, type Track } from "./track";
+import { forwardOf, leftOf, type Gate, type Pose, type Track } from "./track";
 
 export type RunPhase = "ready" | "running" | "finished";
 
@@ -84,6 +84,7 @@ export function formatDelta(ms: number): string {
 
 export class RunTimer {
   private prevX: number;
+  private respawnSpeed = 0;
   private prevZ: number;
   private elapsedMs = 0;
   private phase: RunPhase = "ready";
@@ -98,6 +99,7 @@ export class RunTimer {
 
   /** Remet la voiture en position de départ : nouveau tour, le dernier temps est conservé. */
   reset() {
+    this.respawnSpeed = 0;
     this.prevX = this.track.spawn.x;
     this.prevZ = this.track.spawn.z;
     this.elapsedMs = 0;
@@ -110,7 +112,14 @@ export class RunTimer {
    * Avance d'un pas de physique. À appeler juste après `physics.step()`, avec les
    * mêmes commandes et la nouvelle position de la voiture.
    */
-  step(input: CarInput, x: number, z: number, y?: number) {
+  /** Point de respawn : le dernier checkpoint franchi (avec la vitesse de passage), sinon le départ arrêté. */
+  respawnPoint(): { pose: Pose; speed: number } {
+    if (this.passed === 0) return { pose: this.track.spawn, speed: 0 };
+    return { pose: this.track.checkpoints[this.passed - 1], speed: this.respawnSpeed };
+  }
+
+  /** `speed` : vitesse de la voiture (m/s), retenue au passage d'un checkpoint pour le respawn. */
+  step(input: CarInput, x: number, z: number, y?: number, speed = 0) {
     const stepMs = STEP * 1000;
 
     // Départ arrêté : le chrono part à la première commande du joueur.
@@ -127,6 +136,7 @@ export class RunTimer {
         if (t !== null) {
           this.splits.push(this.elapsedMs - stepMs * (1 - t));
           this.passed++;
+          this.respawnSpeed = speed;
         }
       } else {
         // Tous les checkpoints sont passés : la ligne d'arrivée termine le tour.
