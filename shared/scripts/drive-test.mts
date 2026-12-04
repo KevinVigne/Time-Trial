@@ -280,25 +280,6 @@ section("Bordures, vibreurs et pentes");
   check("trop lent pour franchir : la bordure reste un mur", slowHit.lat < edge);
   const jump = await towardBorder(250, 45);
   check("vite et de biais : on passe par-dessus la bordure", jump.lat > edge + 3, `(${(jump.lat - edge).toFixed(0)} m au-delà)`);
-  {
-    // Bordure franchie en course : trop loin de la piste, respawn automatique (ici au départ,
-    // aucun checkpoint n'étant passé), le chrono continue
-    const p = await createPhysics(track);
-    const timer = new RunTimer(track);
-    for (let i = 0; i < 30; i++) stepRun(p, timer, GO);
-    const sp = track.spawn;
-    p.respawn({ ...sp, yaw: sp.yaw + Math.PI / 4, x: sp.x + Math.sin(sp.yaw) * 40, z: sp.z + Math.cos(sp.yaw) * 40 }, 250 / 3.6);
-    let back = false;
-    let far = 0;
-    for (let i = 0; i < 300 && !back; i++) {
-      far = Math.max(far, p.offTrack());
-      stepRun(p, timer, GO);
-      const t = p.chassis.translation();
-      if (far > 5 && Math.hypot(t.x - sp.x, t.z - sp.z) < 3) back = true;
-    }
-    check("hors piste au-delà de 12 m : respawn automatique", back && timer.state.phase === "running", `(sortie jusqu'à ${far.toFixed(0)} m)`);
-    p.dispose();
-  }
   const headOn = await towardBorder(200, 80, 120);
   check("de face : mur, on ne reste pas à cheval sur la bordure", headOn.lat < track.width / 2);
 

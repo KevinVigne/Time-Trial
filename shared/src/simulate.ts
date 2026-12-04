@@ -8,9 +8,6 @@ import { ReplayPlayer, type Replay } from "./replay";
 import { RunTimer, isIdleInput, type RunState } from "./timing";
 import type { Track } from "./track";
 
-/** Distance au-delà des bordures (m) qui déclenche un respawn automatique. */
-export const OFF_TRACK_RESPAWN = 12;
-
 /**
  * Avance le tour d'un pas.
  *
@@ -23,10 +20,8 @@ export const OFF_TRACK_RESPAWN = 12;
 export function stepRun(physics: Physics, timer: RunTimer, command: CarInput): boolean {
   const before = timer.state.phase;
   if (before === "ready" && isIdleInput(command)) return false;
-  // Respawn : la voiture repart du dernier checkpoint ; le chrono, lui, continue. Automatique
-  // quand la voiture s'est trop éloignée de la piste (bordure franchie) : au-delà, le décor
-  // n'est plus plat et rien ne la ramènerait.
-  if (before === "running" && (command.respawn || physics.offTrack() > OFF_TRACK_RESPAWN)) {
+  // Respawn : la voiture repart du dernier checkpoint ; le chrono, lui, continue.
+  if (before === "running" && command.respawn) {
     const { pose, speed } = timer.respawnPoint();
     physics.respawn(pose, speed);
   }

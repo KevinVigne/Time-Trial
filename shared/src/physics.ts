@@ -48,6 +48,8 @@ export const NO_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0 };
 // La géométrie (châssis, position et rayon des roues) vient du modèle 3D : voir car-model.ts.
 // Les valeurs de conduite (moteur, direction, drift, suspension…) sont dans tuning.ts.
 const SUSPENSION_REST = 0.35;
+/** Force max par roue (N) : de quoi porter ~20 g, jamais atteinte en pratique. */
+const SUSPENSION_MAX_FORCE = 50_000;
 
 const WHEELBASE = Math.max(...WHEELS.map((w) => w.z)) - Math.min(...WHEELS.map((w) => w.z));
 
@@ -797,6 +799,10 @@ function buildSimulation(track: Track): Simulation {
       vehicle.setWheelSuspensionCompression(i, T.suspCompression);
       vehicle.setWheelSuspensionRelaxation(i, T.suspRelaxation);
       vehicle.setWheelMaxSuspensionTravel(i, T.suspTravel);
+      // Plafond de force de la suspension : celui de Rapier (6 000 N) ne porte que 24 m/s² sur
+      // une voiture d'une tonne, moins que gravité + appui + virage relevé. La suspension
+      // partait en butée, les roues rentraient dans la route et la coque la raclait.
+      vehicle.setWheelMaxSuspensionForce(i, SUSPENSION_MAX_FORCE);
       vehicle.setWheelEngineForce(i, 0);
       vehicle.setWheelBrake(i, 0);
       vehicle.setWheelSteering(i, rear ? 0 : wheelAngle); // pour l'affichage
