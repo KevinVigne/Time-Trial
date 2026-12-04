@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { Physics } from "@time-trial/shared/physics";
 import { GROUND_UNDER_ELEVATED } from "@time-trial/shared/physics";
 import type { Gate, Obstacle, Sample, Track } from "@time-trial/shared/track";
-import { BORDER_PROFILE, BORDER_WIDTH, lateralPoint, ribbon, roadNormal } from "@time-trial/shared/track";
+import { BORDER_PROFILE, BORDER_WIDTH, KERB_WIDTH, lateralPoint, ribbon, roadNormal } from "@time-trial/shared/track";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { DECOR, GAME, LIGHT } from "./art";
 
@@ -186,7 +186,7 @@ export class TrackView {
         strip(
           samples,
           side * hw,
-          side * (hw - 1),
+          side * (hw - KERB_WIDTH),
           0.05,
           (i) => samples[i + 1].curved,
           (i) => (Math.floor(samples[i].s / KERB_BLOCK) % 2 === 0 ? red : white),
