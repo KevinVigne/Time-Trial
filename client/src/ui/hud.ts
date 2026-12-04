@@ -60,6 +60,7 @@ export class Hud {
   private boost: HTMLElement;
   private drift: HTMLElement;
   private keys: HTMLElement;
+  private resultHint!: HTMLElement;
   private last = new Map<HTMLElement, string>();
 
   constructor(private root: HTMLElement) {
@@ -74,7 +75,8 @@ export class Hud {
     this.result = el("div", "panel hud-result", top);
     this.resultTitle = el("div", "display hud-result-title", this.result);
     this.resultOnline = el("div", "hud-result-online", this.result);
-    el("div", "hud-result-hint", this.result).textContent = "R pour rejouer";
+    this.resultHint = el("div", "hud-result-hint", this.result);
+    this.resultHint.textContent = "R pour rejouer";
     this.message = el("span", "pill hud-message", top);
 
     const info = el("div", "panel hud-info", root);
@@ -96,7 +98,7 @@ export class Hud {
     this.gear = el("span", "hud-gear", speed);
 
     this.keys = el("div", "pill hud-keys", root);
-    this.keys.textContent = "Échap options · R recommencer · G fantôme · T réglages";
+    this.keys.textContent = "Échap options";
   }
 
   /** Écrit un texte seulement s'il a changé : le HUD est mis à jour à chaque image. */
@@ -162,6 +164,12 @@ export class Hud {
 
     // Sur la ligne, le menu des fantômes occupe le coin bas gauche.
     this.show(this.keys, s.phase !== "ready");
+  }
+
+  /** Rappel des touches en bas à gauche (il suit les touches choisies par le joueur). */
+  setKeysHint(text: string, restartKey: string) {
+    this.set(this.keys, text);
+    this.set(this.resultHint, `${restartKey} pour rejouer`);
   }
 
   /** Erreur fatale au démarrage : un seul message lisible. */

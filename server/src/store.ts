@@ -6,6 +6,7 @@ import type { Db } from "./db.ts";
 export interface Player {
   id: number;
   username: string;
+  isAdmin: boolean;
 }
 
 export interface LeaderboardEntry {
@@ -24,19 +25,29 @@ export interface StoredReplay {
   username: string;
 }
 
+/** Donne ou retire le rôle d'administrateur ; renvoie le joueur, ou null s'il n'existe pas. */
+export async function setAdmin(db: Db, username: string, isAdmin: boolean): Promise<Player | null> {
+  const { rows } = await db.query<Player>(
+    `UPDATE players SET is_admin = $2 WHERE lower(username) = lower($1)
+     RETURNING id, username, is_admin AS "isAdmin"`,
+    [username, isAdmin],
+  );
+  return rows[0] ?? null;
+}
+
 /** Erreur PostgreSQL de contrainte d'unicité. */
 export const isUniqueViolation = (err: unknown) => (err as { code?: string }).code === "23505";
 
 export async function createPlayer(db: Db, username: string, tokenHash: string): Promise<Player> {
   const { rows } = await db.query<Player>(
-    "INSERT INTO players (username, token_hash) VALUES ($1, $2) RETURNING id, username",
+    "INSERT INTO players (username, token_hash) VALUES ($1, $2) RETURNING id, username, is_admin AS \"isAdmin\"",
     [username, tokenHash],
   );
   return rows[0];
 }
 
 export async function findPlayerByTokenHash(db: Db, tokenHash: string): Promise<Player | null> {
-  const { rows } = await db.query<Player>("SELECT id, username FROM players WHERE token_hash = $1", [tokenHash]);
+  const { rows } = await db.query<Player>("SELECT id, username, is_admin AS \"isAdmin\" FROM players WHERE token_hash = $1", [tokenHash]);
   return rows[0] ?? null;
 }
 

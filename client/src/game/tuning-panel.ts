@@ -21,8 +21,12 @@ function save() {
 }
 
 /**
- * Panneau de réglages en direct : touche T pour l'ouvrir ou le fermer.
+ * Panneau de réglages en direct (touche T par défaut), réservé à l'administrateur.
  * Les sliders modifient `tuning`, relu par la physique à chaque pas.
+ *
+ * Pour les autres joueurs, le panneau ne s'ouvre pas et la voiture roule avec les réglages
+ * par défaut, même si d'anciens réglages sont gardés dans le navigateur. De toute façon,
+ * un tour fait avec des réglages modifiés n'est jamais envoyé au classement.
  */
 export function createTuningPanel() {
   const panel = document.createElement("div");
@@ -32,7 +36,7 @@ export function createTuningPanel() {
 
   const header = document.createElement("div");
   header.className = "tp-header";
-  header.innerHTML = "<strong>Réglages de conduite</strong><span>T ou Échap pour fermer</span>"; // texte fixe
+  header.innerHTML = "<strong>Réglages de conduite</strong><span>Admin · Échap pour fermer</span>"; // texte fixe
   panel.appendChild(header);
 
   const body = document.createElement("div");
@@ -129,21 +133,35 @@ export function createTuningPanel() {
   document.head.appendChild(style);
   document.body.appendChild(panel);
 
-  window.addEventListener("keydown", (e) => {
-    if (e.code === "KeyT" && !e.repeat && !(e.target instanceof HTMLInputElement && e.target.type === "text")) {
-      panel.hidden = !panel.hidden;
-    }
-  });
+  let allowed = false;
+  const refreshAll = () => refreshers.forEach((r) => r());
 
   return {
     get isOpen() {
       return !panel.hidden;
     },
+    get allowed() {
+      return allowed;
+    },
+    /** Administrateur ou non : sans droit, panneau fermé et réglages par défaut. */
+    setAllowed(on: boolean) {
+      if (on === allowed) return;
+      allowed = on;
+      if (on) loadSavedTuning();
+      else {
+        resetTuning(); // les réglages sauvegardés restent dans le navigateur, pour l'admin
+        panel.hidden = true;
+      }
+      refreshAll();
+    },
     open() {
-      panel.hidden = false;
+      if (allowed) panel.hidden = false;
     },
     close() {
       panel.hidden = true;
+    },
+    toggle() {
+      if (allowed) panel.hidden = !panel.hidden;
     },
   };
 }

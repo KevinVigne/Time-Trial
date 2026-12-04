@@ -8,6 +8,8 @@ export interface Session {
   id: number;
   username: string;
   token: string;
+  /** Renvoyé par le serveur à l'inscription ; toujours revérifié via /api/me au démarrage. */
+  isAdmin?: boolean;
 }
 
 export interface RunResult {
@@ -76,7 +78,7 @@ export class Api {
     return this.request<Session>("/api/players", { method: "POST", body: JSON.stringify({ username }) });
   }
 
-  async me(token: string): Promise<{ id: number; username: string }> {
+  async me(token: string): Promise<{ id: number; username: string; isAdmin: boolean }> {
     return this.request("/api/me", {}, token);
   }
 

@@ -1,7 +1,7 @@
 import RAPIER from "@dimforge/rapier3d-compat";
 import type { Obstacle, Track } from "./track";
 import { tuning as T } from "./tuning";
-import { CHASSIS_HALF, CHASSIS_MASS, CHASSIS_REST_HEIGHT, WHEELS } from "./car-model";
+import { CENTER_OF_MASS, CHASSIS_INERTIA, CHASSIS_MASS, CHASSIS_REST_HEIGHT, HITBOXES, TIRE_HALF_WIDTH, WHEELS } from "./car-model";
 
 /**
  * Physique du jeu, volontairement indépendante du rendu (aucun import DOM / Three.js).
@@ -164,6 +164,13 @@ export async function createPhysics(track: Track): Promise<Physics> {
   };
 }
 
+// Groupes de collision : les roues de la hitbox ignorent le sol.
+const GROUND = 0x0001;
+const CAR = 0x0002;
+const ALL = 0xffff;
+/** Groupes Rapier : appartenance sur les 16 bits hauts, filtre sur les 16 bits bas. */
+const groups = (membership: number, filter: number) => (membership << 16) | filter;
+
 /** Construit un monde complet : sol, murs, obstacles, voiture. Toujours dans le même ordre. */
 function buildSimulation(track: Track): Simulation {
   const world = new RAPIER.World({ x: 0, y: -T.gravity, z: 0 });
@@ -171,7 +178,10 @@ function buildSimulation(track: Track): Simulation {
 
   // Sol : grand pavé fixe dont la face supérieure est à y = 0.
   world.createCollider(
-    RAPIER.ColliderDesc.cuboid(3000, 0.5, 3000).setTranslation(0, -0.5, 0).setFriction(1),
+    RAPIER.ColliderDesc.cuboid(3000, 0.5, 3000)
+      .setTranslation(0, -0.5, 0)
+      .setFriction(1)
+      .setCollisionGroups(groups(GROUND, ALL)),
   );
 
   // Murs du circuit
@@ -210,14 +220,38 @@ function buildSimulation(track: Track): Simulation {
       .setRotation(spawnRot)
       .setCanSleep(false)
       .setCcdEnabled(true) // à 300 km/h, la voiture parcourt 1,4 m par pas : sans CCD, elle traverserait les murs
-      .setAngularDamping(0.5),
+      .setAngularDamping(0.5)
+      // Masse et inertie fixées ici : les pièces de la hitbox n'ont pas de densité, leur
+      // forme ne change donc pas la tenue de route.
+      .setAdditionalMassProperties(CHASSIS_MASS, CENTER_OF_MASS, CHASSIS_INERTIA, { x: 0, y: 0, z: 0, w: 1 }),
   );
-  world.createCollider(
-    RAPIER.ColliderDesc.cuboid(CHASSIS_HALF.x, CHASSIS_HALF.y, CHASSIS_HALF.z)
-      .setMass(CHASSIS_MASS)
-      .setFriction(0.1),
-    chassis,
-  );
+  // Hitbox de la carrosserie : plusieurs pavés qui suivent la forme de la F1
+  for (const b of HITBOXES) {
+    world.createCollider(
+      RAPIER.ColliderDesc.cuboid(b.hx, b.hy, b.hz)
+        .setTranslation(b.x, b.y, b.z)
+        .setDensity(0)
+        .setFriction(0.1)
+        .setCollisionGroups(groups(CAR, ALL)),
+      chassis,
+    );
+  }
+  // Hitbox des roues : cylindres couchés, qui touchent murs et obstacles mais pas le sol
+  // (le contact au sol reste celui des rayons de suspension).
+  const tireRot = { x: 0, y: 0, z: Math.SQRT1_2, w: Math.SQRT1_2 }; // axe du cylindre : y → x
+  WHEELS.forEach((w, i) => {
+    world.createCollider(
+      RAPIER.ColliderDesc.cylinder(TIRE_HALF_WIDTH[i], w.radius * 0.96)
+        .setTranslation(w.x, w.yCenter, w.z)
+        .setRotation(tireRot)
+        .setDensity(0)
+        // Sans frottement : contre un mur, la roue glisse au lieu d'y grimper et de retourner la voiture
+        .setFriction(0)
+        .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
+        .setCollisionGroups(groups(CAR, ALL & ~GROUND)),
+      chassis,
+    );
+  });
 
   // Véhicule à raycast : 4 roues, avant = +z
   const vehicle = world.createVehicleController(chassis);

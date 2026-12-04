@@ -14,6 +14,7 @@ import { playLap } from "@time-trial/shared/testing/autopilot";
 import { createTestTrack } from "@time-trial/shared/track";
 import { buildApp } from "../src/app.ts";
 import { createPool, prepareDatabase, type Db } from "../src/db.ts";
+import { setAdmin } from "../src/store.ts";
 import { MAX_STEPS } from "../src/validation.ts";
 
 const url = process.env.TEST_DATABASE_URL ?? "postgres://timetrial:timetrial@localhost:5432/timetrial_test";
@@ -118,6 +119,18 @@ describe("pseudo", () => {
     assert.equal(ok.json().username, "Moi_123");
     const ko = await app.inject({ url: "/api/me", headers: { authorization: `Bearer ${"x".repeat(43)}` } });
     assert.equal(ko.statusCode, 401);
+  });
+
+  test("administrateur : jamais à l'inscription, donné en ligne de commande", async () => {
+    const { body } = await register("Chef_Admin");
+    assert.equal(body.isAdmin, false);
+    const me = () => app.inject({ url: "/api/me", headers: { authorization: `Bearer ${body.token}` } });
+    assert.equal((await me()).json().isAdmin, false);
+    assert.equal((await setAdmin(db, "chef_admin", true))?.isAdmin, true); // casse ignorée
+    assert.equal((await me()).json().isAdmin, true);
+    await setAdmin(db, "Chef_Admin", false);
+    assert.equal((await me()).json().isAdmin, false);
+    assert.equal(await setAdmin(db, "Inconnu_404", true), null);
   });
 });
 
