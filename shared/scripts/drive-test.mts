@@ -14,6 +14,7 @@ import { resetTuning, tuning } from "../src/tuning.ts";
 import { RunTimer, formatTime, gateCrossing } from "../src/timing.ts";
 import { ReplayPlayer, ReplayRecorder, isReplay, quantizeInput, type Replay } from "../src/replay.ts";
 import { simulateRun, stepRun } from "../src/simulate.ts";
+import { createRelief } from "../src/relief.ts";
 import { physicsVersion } from "../src/version.ts";
 import { autopilot, playLap as playLapOn, type LapOptions } from "../src/testing/autopilot.ts";
 
@@ -280,6 +281,43 @@ section("Bordures, vibreurs et pentes");
   check("trop lent pour franchir : la bordure reste un mur", slowHit.lat < edge);
   const jump = await towardBorder(250, 45);
   check("vite et de biais : on passe par-dessus la bordure", jump.lat > edge + 3, `(${(jump.lat - edge).toFixed(0)} m au-delà)`);
+  {
+    // Hors piste : le décor est solide, et on revient sur la piste par-dessus la bordure
+    const relief = createRelief(track);
+    const sp = track.spawn;
+    const f = forwardOf(sp.yaw);
+    const l = leftOf(sp.yaw);
+    const start = (lateral: number) => lateralPoint({ ...sp, x: sp.x + f.x * 40, z: sp.z + f.z * 40 }, lateral);
+    const p = await createPhysics(track);
+    const at = start(14);
+    p.respawn({ ...sp, x: at.x, y: 0, z: at.z, yaw: sp.yaw + Math.PI / 2 }, 60 / 3.6);
+    let maxY = 0;
+    let under = 0;
+    for (let i = 0; i < 60 * 8; i++) {
+      p.step(GO);
+      const t = p.chassis.translation();
+      maxY = Math.max(maxY, t.y);
+      if (t.y < relief.height(t.x, t.z) - 0.3) under++;
+    }
+    check("hors piste, les collines sont solides", maxY > 5 && under === 0, `(montée jusqu'à ${maxY.toFixed(1)} m)`);
+    p.dispose();
+    for (const [kmh, ok] of [[220, true], [120, false]] as const) {
+      const q = await createPhysics(track);
+      const from = start(16);
+      q.respawn({ ...sp, x: from.x, y: 0, z: from.z, yaw: sp.yaw - (40 * Math.PI) / 180 }, kmh / 3.6);
+      let minLat = Infinity;
+      for (let i = 0; i < 90; i++) {
+        q.step(GO);
+        const t = q.chassis.translation();
+        minLat = Math.min(minLat, Math.abs((t.x - sp.x) * l.x + (t.z - sp.z) * l.z));
+      }
+      check(
+        ok ? "depuis l'herbe, vite et de biais : retour sur la piste par-dessus la bordure" : "depuis l'herbe, trop lent : la bordure arrête la voiture",
+        ok ? minLat < track.width / 2 : minLat > track.width / 2 + BORDER_WIDTH,
+      );
+      q.dispose();
+    }
+  }
   const headOn = await towardBorder(200, 80, 120);
   check("de face : mur, on ne reste pas à cheval sur la bordure", headOn.lat < track.width / 2);
 

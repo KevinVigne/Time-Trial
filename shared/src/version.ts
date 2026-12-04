@@ -15,7 +15,7 @@ import { BORDER_COLLIDER_PROFILE, BORDER_VAULT_PROFILE, KERB_WIDTH, type Track }
 import { defaultTuning } from "./tuning";
 
 /** À incrémenter à chaque changement de logique dans physics.ts, timing.ts ou replay.ts. */
-export const RULES_VERSION = 9;
+export const RULES_VERSION = 10;
 
 /** Hachage FNV-1a 32 bits, suffisant pour détecter un changement (pas pour la sécurité). */
 function fnv1a(text: string): string {

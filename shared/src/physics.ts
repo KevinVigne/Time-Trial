@@ -213,8 +213,9 @@ export async function createPhysics(track: Track): Promise<Physics> {
 /** Pièces basses de la hitbox, qui ne touchent pas le sol (voir la création de la hitbox). */
 const LOW_PARTS = new Set(["aileron avant", "nez", "aileron arrière"]);
 
-/** Hauteur du sol plat sous un circuit en relief (m). */
-export const GROUND_UNDER_ELEVATED = -3;
+export { GROUND_UNDER_ELEVATED } from "./track";
+import { GROUND_UNDER_ELEVATED } from "./track";
+import { terrainGrid } from "./relief";
 
 // Groupes de collision : les roues de la hitbox ignorent le sol.
 const GROUND = 0x0001;
@@ -241,6 +242,22 @@ function buildSimulation(track: Track): Simulation {
       .setFriction(1)
       .setCollisionGroups(groups(GROUND, ALL)),
   );
+
+  // Décor solide : les collines autour de la piste (même grille que l'affichage). Seulement
+  // sur un circuit bordé : ailleurs (tests en terrain libre), le sol plat suffit.
+  if (track.bordered) {
+    const g = terrainGrid(track);
+    const n = g.segments + 1;
+    // Rapier attend les hauteurs colonne par colonne (x), la grille les range ligne par ligne (z)
+    const heights = new Float32Array(n * n);
+    for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) heights[ix * n + iz] = g.heights[iz * n + ix];
+    world.createCollider(
+      RAPIER.ColliderDesc.heightfield(g.segments, g.segments, heights, { x: g.size, y: 1, z: g.size })
+        .setTranslation(g.minX + g.size / 2, 0, g.minZ + g.size / 2)
+        .setFriction(1)
+        .setCollisionGroups(groups(GROUND, ALL)),
+    );
+  }
 
   // Bordures : deux rubans continus (face inclinée, dessus, flanc), sans frottement pour
   // qu'on glisse le long au lieu d'accrocher. Leurs poignées servent à détecter le contact.
@@ -412,6 +429,7 @@ function buildSimulation(track: Track): Simulation {
    * ne rencontre plus la paroi mais la face inclinée de la bordure, et passe par-dessus.
    */
   let vaulting = false;
+  let vaultFromInside = true;
   let vaultTime = 0;
   let kerbWheels = 0;
 
@@ -471,24 +489,41 @@ function buildSimulation(track: Track): Simulation {
     const fh = Math.hypot(fwd.x, fwd.z) || 1;
     const across = Math.abs(fwd.x * l.x + fwd.z * l.z) / fh;
     const reach = across * CAR_HALF_LENGTH + Math.sqrt(1 - across * across) * CAR_HALF_WIDTH;
-    const inside = hw - Math.abs(lat) - reach; // jour entre la voiture et la bordure
+    const inside = hw - Math.abs(lat) - reach; // jour entre la voiture et la bordure, côté piste
+    const outside = Math.abs(lat) - reach - (hw + BORDER_WIDTH); // pareil, côté extérieur
     if (!vaulting) {
+      // Seulement à hauteur de route : pas sous une portion surélevée ni loin au-dessus
+      const roadY = sample.y - lat * Math.sin(sample.bank);
+      if (Math.abs(t.y - roadY) > 2.5) return;
       const f = forwardOf(sample.yaw);
-      const toward = (v.x * l.x + v.z * l.z) * side; // vitesse vers la bordure
+      const outward = (v.x * l.x + v.z * l.z) * side; // vitesse vers l'extérieur de la piste
       const along = Math.abs(v.x * f.x + v.z * f.z);
-      const angle = (Math.atan2(toward, along) * 180) / Math.PI;
       const kmh = Math.hypot(v.x, v.y, v.z) * 3.6;
+      // Dans les deux sens : de la piste vers l'extérieur, ou de l'extérieur vers la piste
+      const fromInside = Math.abs(lat) < hw;
+      const toward = fromInside ? outward : -outward; // vitesse vers la bordure
+      const gap = fromInside ? inside : outside;
+      const angle = (Math.atan2(toward, along) * 180) / Math.PI;
       // À grande vitesse latérale, la voiture avance de plusieurs dizaines de cm par pas
-      if (toward > 0 && inside > -0.5 && inside < 0.3 + toward * STEP * 3 && kmh >= T.borderJumpKmh && angle >= T.borderJumpAngle && angle <= T.borderJumpAngleMax) {
+      if (
+        toward > 0 &&
+        gap > -0.5 &&
+        gap < 0.3 + toward * STEP * 3 &&
+        kmh >= T.borderJumpKmh &&
+        angle >= T.borderJumpAngle &&
+        angle <= T.borderJumpAngleMax
+      ) {
         setVaulting(true);
+        vaultFromInside = fromInside;
       }
       return;
     }
     vaultTime += STEP;
-    // Fin du franchissement : voiture entièrement hors piste (la paroi revient derrière elle),
-    // ou retombée entièrement sur la route.
-    const outside = Math.abs(lat) - reach - (hw + BORDER_WIDTH);
-    if (outside > 0.1 || (inside > 0.1 && grounded && vaultTime > 0.3)) setVaulting(false);
+    // Fin du franchissement : voiture entièrement de l'autre côté (la paroi revient derrière
+    // elle), ou retombée entièrement du côté d'où elle venait.
+    const across2 = vaultFromInside ? outside : inside;
+    const back = vaultFromInside ? inside : outside;
+    if (across2 > 0.1 || (back > 0.1 && grounded && vaultTime > 0.3)) setVaulting(false);
   }
 
   /** Vitesse dans le plan de la route au pas précédent (−1 : en l'air ou inconnue). */

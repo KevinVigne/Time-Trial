@@ -6,27 +6,17 @@
  *    à l'extérieur des virages pour les annoncer de loin ;
  *  - lointain : deux couches de montagnes en simple silhouette, fondues dans la brume.
  *
- * Purement visuel : la physique garde son sol plat, et la voiture, retenue par les murs,
- * ne quitte jamais la zone plate. Tout est déterministe (même paysage à chaque chargement).
+ * Le relief (shared/src/relief.ts) est aussi solide dans la physique : sortie de piste par-
+ * dessus une bordure, la voiture roule dans l'herbe et bute sur les collines. Tout est déterministe (même paysage à chaque chargement).
  * Budget : ~45 000 triangles et 6 appels de dessin, arbres et rochers instanciés.
  */
 import * as THREE from "three";
-import { GROUND_UNDER_ELEVATED } from "@time-trial/shared/physics";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Track } from "@time-trial/shared/track";
+import { CLEAR_ZONE, createRelief, hash, noise, terrainGrid, type Relief } from "@time-trial/shared/relief";
 import { DECOR } from "./art";
 
-/** Rien de haut à moins de cette distance de la ligne centrale (bord de piste à 7 m). */
-const CLEAR_ZONE = 26;
-const FACET = 9; // taille des facettes du sol (m)
 const MAX_TREES = 900;
-
-// --- Hasard déterministe et bruit -------------------------------------------------
-
-function hash(x: number, z: number) {
-  const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453;
-  return s - Math.floor(s);
-}
 
 /** Générateur pseudo-aléatoire à graine : même paysage à chaque chargement. */
 function rng(seed: number) {
@@ -37,95 +27,18 @@ function rng(seed: number) {
   };
 }
 
-const smooth = (a: number, b: number, x: number) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
-
-/** Bruit de valeur lissé, deux octaves, entre 0 et 1. */
-function noise(x: number, z: number) {
-  const octave = (f: number) => {
-    const X = x * f;
-    const Z = z * f;
-    const ix = Math.floor(X);
-    const iz = Math.floor(Z);
-    const fx = X - ix;
-    const fz = Z - iz;
-    const u = fx * fx * (3 - 2 * fx);
-    const v = fz * fz * (3 - 2 * fz);
-    const a = hash(ix, iz);
-    const b = hash(ix + 1, iz);
-    const c = hash(ix, iz + 1);
-    const d = hash(ix + 1, iz + 1);
-    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
-  };
-  return octave(1 / 70) * 0.7 + octave(1 / 28) * 0.3;
-}
-
-// --- Relief --------------------------------------------------------------------------
-
-export interface Relief {
-  /** Distance horizontale à la ligne centrale de la piste. */
-  distance(x: number, z: number): number;
-  /** Hauteur du sol : 0 près de la piste, puis collines de plus en plus hautes. */
-  height(x: number, z: number): number;
-  /** Centre du circuit, autour duquel le paysage est construit. */
-  center: THREE.Vector2;
-  /** Distance du centre au point du circuit le plus éloigné. */
-  radius: number;
-}
-
-export function createRelief(track: Track): Relief {
-  const pts = track.samples;
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-  for (const p of pts) {
-    minX = Math.min(minX, p.x);
-    maxX = Math.max(maxX, p.x);
-    minZ = Math.min(minZ, p.z);
-    maxZ = Math.max(maxZ, p.z);
-  }
-  const center = new THREE.Vector2((minX + maxX) / 2, (minZ + maxZ) / 2);
-  let radius = 0;
-  for (const p of pts) radius = Math.max(radius, Math.hypot(p.x - center.x, p.z - center.y));
-
-  const distance = (x: number, z: number) => {
-    let best = Infinity;
-    for (const p of pts) {
-      const d = (p.x - x) ** 2 + (p.z - z) ** 2;
-      if (d < best) best = d;
-    }
-    return Math.sqrt(best);
-  };
-
-  // Circuit en relief : le sol est creusé le long de la route (comme le sol physique), pour
-  // que les virages relevés et le tablier restent dégagés ; il remonte en s'éloignant.
-  const base = track.elevated ? GROUND_UNDER_ELEVATED : 0;
-  const height = (x: number, z: number) => {
-    const d = distance(x, z);
-    if (d < CLEAR_ZONE - 4) return base;
-    const n = noise(x + 1000, z - 500);
-    const hills = smooth(CLEAR_ZONE - 4, 95, d) * (2.5 + 10 * n);
-    const highlands = smooth(95, 280, d) * (8 + 30 * n);
-    return hills + highlands + base * (1 - smooth(CLEAR_ZONE - 4, CLEAR_ZONE + 30, d));
-  };
-
-  return { distance, height, center, radius };
-}
-
 // --- Sol ------------------------------------------------------------------------------
 
-function createTerrain(relief: Relief): THREE.Mesh {
-  // Le sol va jusqu'au pied des montagnes lointaines
-  const size = 2 * (relief.radius + 420);
-  const segments = Math.ceil(size / FACET);
-  const geo = new THREE.PlaneGeometry(size, size, segments, segments);
+function createTerrain(track: Track): THREE.Mesh {
+  // Même grille que le sol physique (shared/src/relief.ts) : on roule sur ce qu'on voit.
+  // Après la rotation, les sommets du plan vont ligne par ligne selon z, puis selon x : le
+  // même ordre que les hauteurs de la grille.
+  const g = terrainGrid(track);
+  const geo = new THREE.PlaneGeometry(g.size, g.size, g.segments, g.segments);
   geo.rotateX(-Math.PI / 2);
-  geo.translate(relief.center.x, 0, relief.center.y);
+  geo.translate(g.minX + g.size / 2, 0, g.minZ + g.size / 2);
   const pos = geo.getAttribute("position");
-  for (let i = 0; i < pos.count; i++) pos.setY(i, relief.height(pos.getX(i), pos.getZ(i)));
+  for (let i = 0; i < pos.count; i++) pos.setY(i, g.heights[i]);
 
   // Facettes à plat : chaque triangle a sa propre couleur, selon son altitude et sa pente.
   const flat = geo.toNonIndexed();
@@ -205,7 +118,7 @@ function scatterTrees(relief: Relief): THREE.Matrix4[][] {
     const angle = random() * Math.PI * 2;
     const radius = 40 + random() * (relief.radius + 120);
     const cx = relief.center.x + Math.cos(angle) * radius;
-    const cz = relief.center.y + Math.sin(angle) * radius;
+    const cz = relief.center.z + Math.sin(angle) * radius;
     const dc = relief.distance(cx, cz);
     if (dc < CLEAR_ZONE + 8 || dc > 300) continue;
     const count = 5 + Math.floor(random() * 11);
@@ -261,7 +174,7 @@ function placeRocks(track: Track, relief: Relief): THREE.Matrix4[] {
     const angle = random() * Math.PI * 2;
     const radius = 20 + random() * 260;
     const x = relief.center.x + Math.cos(angle) * radius;
-    const z = relief.center.y + Math.sin(angle) * radius;
+    const z = relief.center.z + Math.sin(angle) * radius;
     if (relief.distance(x, z) < 16) continue;
     add(x, z, 0.6 + random() * 1.4);
   }
@@ -312,7 +225,7 @@ export function createLandscape(track: Track): THREE.Group {
   const group = new THREE.Group();
   group.name = "paysage";
 
-  group.add(createTerrain(relief));
+  group.add(createTerrain(track));
 
   const vegetation = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, flatShading: true });
   const models = treeModels();
@@ -323,8 +236,8 @@ export function createLandscape(track: Track): THREE.Group {
   group.add(instanced(rockGeo, rockMat, placeRocks(track, relief)));
 
   // Deux couches de montagnes, la plus lointaine plus haute et plus bleutée
-  group.add(mountainRing(relief.center, relief.radius + 360, 55, 140, DECOR.mountainFar, 11));
-  group.add(mountainRing(relief.center, relief.radius + 230, 25, 75, DECOR.mountainNear, 23));
+  group.add(mountainRing(new THREE.Vector2(relief.center.x, relief.center.z), relief.radius + 360, 55, 140, DECOR.mountainFar, 11));
+  group.add(mountainRing(new THREE.Vector2(relief.center.x, relief.center.z), relief.radius + 230, 25, 75, DECOR.mountainNear, 23));
 
   return group;
 }
