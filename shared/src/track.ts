@@ -120,6 +120,14 @@ export const BORDER_COLLIDER_PROFILE: readonly (readonly [number, number])[] = [
 ];
 /** Largeur occupée par une bordure, depuis le bord de la route. */
 export const BORDER_WIDTH = 0.8;
+/**
+ * Bordure franchie : face inclinée et dessus de la bordure visible, sans le flanc. Elle ne
+ * touche la voiture que lancée assez vite et d'assez biais (voir `physics.ts`) : la voiture
+ * monte la face et passe par-dessus.
+ */
+export const BORDER_VAULT_PROFILE = BORDER_PROFILE.slice(0, 5);
+/** Vibreurs : bande roulable au bord de la route, dans les virages (largeur, m). */
+export const KERB_WIDTH = 1;
 
 export function forwardOf(yaw: number) {
   return { x: Math.sin(yaw), z: Math.cos(yaw) };

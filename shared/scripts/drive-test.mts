@@ -9,7 +9,7 @@
  *  4. Col des Lacets : relief, virages relevés, saut et pont.
  */
 import { createPhysics, type CarInput, type Physics } from "../src/physics.ts";
-import { createLacetsTrack, createTestTrack, forwardOf, leftOf, type Track } from "../src/track.ts";
+import { BORDER_WIDTH, KERB_WIDTH, createLacetsTrack, createTestTrack, forwardOf, lateralPoint, leftOf, type Track } from "../src/track.ts";
 import { resetTuning, tuning } from "../src/tuning.ts";
 import { RunTimer, formatTime, gateCrossing } from "../src/timing.ts";
 import { ReplayPlayer, ReplayRecorder, isReplay, quantizeInput, type Replay } from "../src/replay.ts";
@@ -257,6 +257,89 @@ check(
 // L'empreinte des règles suit les réglages par défaut.
 const v1 = physicsVersion(createTestTrack());
 check("empreinte stable", v1 === physicsVersion(createTestTrack()), `(${v1})`);
+
+section("Bordures, vibreurs et pentes");
+{
+  // Voiture lancée sur la ligne droite, de biais vers une bordure
+  async function towardBorder(kmh: number, deg: number, frames = 180) {
+    const sp = track.spawn;
+    const p = await createPhysics(track);
+    const yaw = sp.yaw + (deg * Math.PI) / 180;
+    p.respawn({ ...sp, yaw, x: sp.x + Math.sin(sp.yaw) * 40, z: sp.z + Math.cos(sp.yaw) * 40 }, kmh / 3.6);
+    const l = leftOf(sp.yaw);
+    for (let i = 0; i < frames; i++) p.step(GO);
+    const t = p.chassis.translation();
+    const r = { lat: Math.abs((t.x - sp.x) * l.x + (t.z - sp.z) * l.z), kmh: p.speedKmh() };
+    p.dispose();
+    return r;
+  }
+  const edge = track.width / 2 + BORDER_WIDTH; // extérieur de la bordure
+  const graze = await towardBorder(200, 8);
+  check("frôler une bordure : on glisse le long, presque sans perte", graze.lat < edge && graze.kmh > 225, `(${graze.kmh.toFixed(0)} km/h)`);
+  const slowHit = await towardBorder(120, 40);
+  check("trop lent pour franchir : la bordure reste un mur", slowHit.lat < edge);
+  const jump = await towardBorder(250, 45);
+  check("vite et de biais : on passe par-dessus la bordure", jump.lat > edge + 3, `(${(jump.lat - edge).toFixed(0)} m au-delà)`);
+  {
+    // Bordure franchie en course : trop loin de la piste, respawn automatique (ici au départ,
+    // aucun checkpoint n'étant passé), le chrono continue
+    const p = await createPhysics(track);
+    const timer = new RunTimer(track);
+    for (let i = 0; i < 30; i++) stepRun(p, timer, GO);
+    const sp = track.spawn;
+    p.respawn({ ...sp, yaw: sp.yaw + Math.PI / 4, x: sp.x + Math.sin(sp.yaw) * 40, z: sp.z + Math.cos(sp.yaw) * 40 }, 250 / 3.6);
+    let back = false;
+    let far = 0;
+    for (let i = 0; i < 300 && !back; i++) {
+      far = Math.max(far, p.offTrack());
+      stepRun(p, timer, GO);
+      const t = p.chassis.translation();
+      if (far > 5 && Math.hypot(t.x - sp.x, t.z - sp.z) < 3) back = true;
+    }
+    check("hors piste au-delà de 12 m : respawn automatique", back && timer.state.phase === "running", `(sortie jusqu'à ${far.toFixed(0)} m)`);
+    p.dispose();
+  }
+  const headOn = await towardBorder(200, 80, 120);
+  check("de face : mur, on ne reste pas à cheval sur la bordure", headOn.lat < track.width / 2);
+
+  // Vibreur : même départ dans un virage, sur le vibreur ou au milieu de la route
+  const ci = track.samples.findIndex((q, i) => i > 10 && q.curved && track.samples[i + 15]?.curved);
+  async function coastFrom(lateral: number) {
+    const p = await createPhysics(track);
+    const q = track.samples[ci];
+    const at = lateralPoint(q, lateral);
+    p.respawn({ ...q, x: at.x, y: at.y, z: at.z }, 150 / 3.6);
+    for (let i = 0; i < 18; i++) p.step({ throttle: 0, brake: 0, steer: 0 }); // posée
+    const v0 = p.speedKmh();
+    let kerb = 0;
+    for (let i = 0; i < 20; i++) {
+      p.step({ throttle: 0, brake: 0, steer: 0 });
+      kerb = Math.max(kerb, p.telemetry().kerbWheels);
+    }
+    const lost = v0 - p.speedKmh();
+    p.dispose();
+    return { lost, kerb };
+  }
+  const onKerb = await coastFrom(track.width / 2 - KERB_WIDTH / 2 - 0.3);
+  const middle = await coastFrom(0);
+  check("le vibreur ralentit", onKerb.lost - middle.lost > 4 && onKerb.kerb > 0, `(${(onKerb.lost - middle.lost).toFixed(1)} km/h de plus perdus en 1/3 s)`);
+
+  // Montée : presque pas plus de perte qu'à plat (Col des Lacets, ligne droite qui monte)
+  const lac = createLacetsTrack();
+  async function coastOn(t: Track, s: number) {
+    const p = await createPhysics(t);
+    p.respawn(t.poseAt(s), 150 / 3.6);
+    for (let i = 0; i < 20; i++) p.step({ throttle: 0, brake: 0, steer: 0 }); // posée
+    const v0 = p.speedKmh();
+    for (let i = 0; i < 60; i++) p.step({ throttle: 0, brake: 0, steer: 0 });
+    const lost = v0 - p.speedKmh();
+    p.dispose();
+    return lost;
+  }
+  const flat = await coastOn(track, 60);
+  const uphill = await coastOn(lac, 400);
+  check("une montée ralentit à peine (façon Trackmania)", uphill - flat < 2.5, `(${(uphill - flat).toFixed(1)} km/h de plus qu'à plat en 1 s)`);
+}
 
 section("Respawn au dernier checkpoint");
 {
