@@ -15,7 +15,11 @@ import { WHEELS } from "@time-trial/shared/car-model";
 
 const MAX_SEGMENTS = 3000;
 const HALF_WIDTH = 0.2; // demi-largeur d'une trace (m)
-const HEIGHT = 0.015; // juste au-dessus de l'asphalte
+/**
+ * Hauteur au-dessus du point de contact : l'asphalte est dessiné à 3 cm du sol et ses
+ * lignes à 4 cm (track-view.ts) ; plus bas, les traces seraient cachées sous la route.
+ */
+const LIFT = 0.055;
 const MIN_STEP = 0.35; // longueur minimale d'un segment (m)
 const MAX_JUMP = 4; // au-delà, la roue a sauté : on recommence une trace
 
@@ -48,6 +52,9 @@ export class SkidMarks {
     const material = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
+      // Les quadrilatères sont tournés vers le bas selon le sens de la roue : sans les deux
+      // faces, la carte graphique les masquerait (c'est ce qui rendait les traces invisibles).
+      side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -76,6 +83,16 @@ export class SkidMarks {
     this.mesh.frustumCulled = false; // les traces couvrent tout le circuit
     this.mesh.renderOrder = 1;
     this.mesh.name = "traces de pneus";
+    this.mesh.visible = localStorage.getItem("time-trial:skids") !== "off";
+  }
+
+  get visible() {
+    return this.mesh.visible;
+  }
+
+  set visible(on: boolean) {
+    this.mesh.visible = on;
+    localStorage.setItem("time-trial:skids", on ? "on" : "off");
   }
 
   /** Efface toutes les traces (retry). */
@@ -101,7 +118,7 @@ export class SkidMarks {
     if (tel.drifting) strength = 0.55 + 0.45 * Math.min(1, slip / 30);
     else if (speed > 25 && slip > 6 && slip < 170) strength = Math.min(1, slip / 25);
     const braking = input.brake > 0 && input.throttle === 0 && speed > 30 && slip < 90;
-    if (braking) strength = Math.max(strength, 0.45);
+    if (braking) strength = Math.max(strength, 0.6);
 
     const rot = physics.chassis.rotation();
     const q = new THREE.Quaternion(rot.x, rot.y, rot.z, rot.w);
@@ -115,7 +132,7 @@ export class SkidMarks {
         this.last[i] = null;
         continue;
       }
-      const point = new THREE.Vector3(contact.x, HEIGHT, contact.z);
+      const point = new THREE.Vector3(contact.x, Math.max(contact.y, 0) + LIFT, contact.z);
       const prev = this.last[i];
       if (!prev || prev.distanceTo(point) > MAX_JUMP) {
         this.last[i] = point;
@@ -123,7 +140,7 @@ export class SkidMarks {
         continue;
       }
       if (prev.distanceTo(point) < MIN_STEP) continue;
-      this.addSegment(prev, this.lastSide[i], point, side, 0.55 * strength);
+      this.addSegment(prev, this.lastSide[i], point, side, 0.8 * strength);
       this.last[i] = point;
       this.lastSide[i].copy(side);
     }
@@ -134,7 +151,7 @@ export class SkidMarks {
     const o = this.next * 12;
     const put = (k: number, c: THREE.Vector3, s: THREE.Vector3, sign: number) => {
       p[o + k * 3] = c.x + s.x * HALF_WIDTH * sign;
-      p[o + k * 3 + 1] = HEIGHT;
+      p[o + k * 3 + 1] = c.y;
       p[o + k * 3 + 2] = c.z + s.z * HALF_WIDTH * sign;
     };
     put(0, a, sideA, -1);

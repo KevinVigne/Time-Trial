@@ -43,12 +43,12 @@ Le client seul suffit pour conduire : sans serveur, les temps restent locaux.
 | Fantôme (afficher/masquer) | G |
 | Choisir un pseudo | P |
 | Panneau de réglages | T |
-| Couper / rétablir le son | bouton « Son » en haut à gauche |
-| Drifter (au-dessus de ~185 km/h) | braquer, puis taper le frein ; garder le braquage |
+| Menu d'options (pause) | Échap, ou l'engrenage en bas à droite |
+| Drifter (au-dessus de ~185 km/h) | braquer, puis taper le frein ; braquer pour se mettre plus en travers, contre-braquer pour redresser |
 
 ## Son et traces de pneus
 
-**Son** (`client/src/game/car-audio.ts`) : entièrement synthétisé avec Web Audio, aucun fichier audio. Moteur à trois oscillateurs saturés dont le régime suit les rapports, crissement des pneus en drift et au freinage, vent qui monte avec la vitesse, choc contre les murs. Il est actif par défaut (les navigateurs attendent tout de même un premier clic ou une première touche) ; le bouton « Son » en haut à gauche le coupe.
+**Son** (`client/src/game/car-audio.ts`) : entièrement synthétisé avec Web Audio, aucun fichier audio. Moteur à trois oscillateurs saturés dont le régime suit les rapports, crissement des pneus en drift et au freinage, vent qui monte avec la vitesse, choc contre les murs. Il est actif par défaut (les navigateurs attendent tout de même un premier clic ou une première touche) ; le menu d'options (Échap) le coupe et règle le volume.
 
 **Traces de pneus** (`client/src/game/skid-marks.ts`) : les roues arrière marquent l'asphalte en drift et en dérapage, les quatre au freinage appuyé. Une seule géométrie en anneau (3 000 segments, un appel de dessin) ; les plus anciennes sont réécrites, tout s'efface au retry. Purement visuel : la physique et le classement ne changent pas.
 
@@ -60,7 +60,7 @@ La voiture imite la Stadium Car de Trackmania 2020. Nadeo n'a jamais publié sa 
 | --- | --- | --- |
 | Rapports | 102 / 162 / 235 / 342 km/h | identiques, avec une courte coupure à chaque passage |
 | Glisse à fond de braquage sur route | pas avant ~600 km/h | idem (adhérence latérale de 120 m/s²) |
-| Drift | frein + braquage au-dessus de ~180-190 km/h, sans perte de vitesse | au-dessus de 185 km/h, virage 1,3× plus serré, ~0 km/h perdu |
+| Drift | frein + braquage au-dessus de ~180-190 km/h, sans perte de vitesse, angle libre | au-dessus de 185 km/h, virage 1,3× plus serré, aucun angle maximal (le braquage fait pivoter, le contre-braquage redresse), freinage qui grandit avec l'angle |
 | Braquage au clavier | immédiat | immédiat, rayon qui grandit avec la vitesse |
 | 0 → 100 / 0 → 200 km/h | non publié | ~1,6 s / ~4,7 s (estimation) |
 | Gravité | non publiée, plus forte que la réalité | 15 m/s² (estimation, réglable) |

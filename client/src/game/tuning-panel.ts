@@ -32,7 +32,7 @@ export function createTuningPanel() {
 
   const header = document.createElement("div");
   header.className = "tp-header";
-  header.innerHTML = "<strong>Réglages de conduite</strong><span>T pour fermer</span>"; // texte fixe
+  header.innerHTML = "<strong>Réglages de conduite</strong><span>T ou Échap pour fermer</span>"; // texte fixe
   panel.appendChild(header);
 
   const body = document.createElement("div");
@@ -130,6 +130,20 @@ export function createTuningPanel() {
   document.body.appendChild(panel);
 
   window.addEventListener("keydown", (e) => {
-    if (e.code === "KeyT" && !e.repeat) panel.hidden = !panel.hidden;
+    if (e.code === "KeyT" && !e.repeat && !(e.target instanceof HTMLInputElement && e.target.type === "text")) {
+      panel.hidden = !panel.hidden;
+    }
   });
+
+  return {
+    get isOpen() {
+      return !panel.hidden;
+    },
+    open() {
+      panel.hidden = false;
+    },
+    close() {
+      panel.hidden = true;
+    },
+  };
 }

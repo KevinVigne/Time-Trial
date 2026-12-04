@@ -15,7 +15,7 @@ import type { Track } from "./track";
 import { defaultTuning } from "./tuning";
 
 /** À incrémenter à chaque changement de logique dans physics.ts, timing.ts ou replay.ts. */
-export const RULES_VERSION = 3;
+export const RULES_VERSION = 4;
 
 /** Hachage FNV-1a 32 bits, suffisant pour détecter un changement (pas pour la sécurité). */
 function fnv1a(text: string): string {

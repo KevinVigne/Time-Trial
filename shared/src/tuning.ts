@@ -47,12 +47,12 @@ const PARAMS = [
   { key: "driftMinKmh", label: "Vitesse min pour drifter (km/h)", group: "Drift", min: 50, max: 400, step: 5, value: 185 },
   { key: "driftExitKmh", label: "Vitesse de sortie (km/h)", group: "Drift", min: 20, max: 300, step: 5, value: 110 },
   { key: "driftSteerMin", label: "Braquage requis (fraction)", group: "Drift", min: 0.1, max: 1, step: 0.05, value: 0.5 },
-  { key: "driftAngleDeg", label: "Angle de drift (°)", group: "Drift", min: 5, max: 80, step: 1, value: 32 },
-  { key: "driftAngleRate", label: "Vitesse de mise en travers (°/s)", group: "Drift", min: 20, max: 600, step: 10, value: 180 },
+  { key: "driftAngleRate", label: "Rotation en drift au braquage (°/s)", group: "Drift", min: 10, max: 300, step: 5, value: 70 },
+  { key: "driftAlign", label: "Retour naturel de l'angle (1/s)", group: "Drift", min: 0, max: 5, step: 0.1, value: 0 },
   { key: "driftTurn", label: "Virage plus serré en drift (×)", group: "Drift", min: 0.8, max: 2.5, step: 0.05, value: 1.3 },
-  { key: "driftDrag", label: "Perte de vitesse en drift (m/s²)", group: "Drift", min: 0, max: 20, step: 0.5, value: 2.5 },
+  { key: "driftDrag", label: "Freinage en travers à 90° (m/s²)", group: "Drift", min: 0, max: 40, step: 0.5, value: 12 },
   { key: "driftBrakeFactor", label: "Frein pendant le drift", group: "Drift", min: 0, max: 1, step: 0.05, value: 0.3 },
-  { key: "driftReleaseTime", label: "Délai de sortie sans braquage (s)", group: "Drift", min: 0, max: 1, step: 0.05, value: 0.12 },
+  { key: "driftReleaseTime", label: "Délai de sortie sans braquage (s)", group: "Drift", min: 0, max: 1, step: 0.05, value: 0.2 },
 ] as const satisfies readonly TuningParam[];
 
 export type TuningKey = (typeof PARAMS)[number]["key"];

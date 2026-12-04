@@ -106,10 +106,12 @@
 }
 
 /* Bas, droite : vitesse */
+/* Bas, centre : vitesse, rapport, boost et drift */
 .hud-speed {
   position: absolute;
-  right: 16px;
+  left: 50%;
   bottom: 16px;
+  transform: translateX(-50%);
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -167,23 +169,4 @@
   .hud-kmh {
     font-size: 34px;
   }
-}
-
-/* Haut, gauche : bouton son */
-.hud-sound {
-  position: absolute;
-  top: 16px;
-  left: 16px;
-  pointer-events: auto;
-  cursor: pointer;
-  border: 0;
-  padding: 8px 14px;
-  font: 600 13px/1.2 var(--font-ui);
-  color: var(--text);
-}
-.hud-sound:hover {
-  box-shadow: inset 0 0 0 1.5px var(--accent);
-}
-.hud-sound.off {
-  color: var(--text-2);
 }

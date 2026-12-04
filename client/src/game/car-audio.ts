@@ -15,6 +15,7 @@ import { GEAR_SHIFTS_KMH, type CarInput, type Telemetry } from "@time-trial/shar
  */
 
 const SOUND_KEY = "time-trial:sound";
+const VOLUME_KEY = "time-trial:volume";
 /** Haut de chaque rapport (km/h) : le régime y atteint son maximum. */
 const GEAR_TOP = [...GEAR_SHIFTS_KMH, 600];
 const GEAR_BOTTOM = [0, ...GEAR_SHIFTS_KMH];
@@ -52,6 +53,8 @@ interface Nodes {
 export class CarAudio {
   private nodes: Nodes | null = null;
   private enabled = localStorage.getItem(SOUND_KEY) !== "off";
+  private volume = Math.min(1, Math.max(0, Number(localStorage.getItem(VOLUME_KEY) ?? 0.8) || 0));
+  private paused = false;
   private rpm = 0.2; // 0 à 1, lissé
   private lastSpeed = 0;
   private lastImpact = 0;
@@ -78,22 +81,45 @@ export class CarAudio {
     return this.enabled;
   }
 
-  /** Active ou coupe le son ; renvoie le nouvel état. */
-  toggle() {
-    this.enabled = !this.enabled;
-    localStorage.setItem(SOUND_KEY, this.enabled ? "on" : "off");
-    if (this.nodes) {
-      const { ctx, master } = this.nodes;
-      master.gain.setTargetAtTime(this.enabled ? 1 : 0, ctx.currentTime, 0.05);
-      if (this.enabled) void ctx.resume();
-    }
-    return this.enabled;
+  get currentVolume() {
+    return this.volume;
+  }
+
+  /** Active ou coupe le son (mémorisé). */
+  setEnabled(on: boolean) {
+    this.enabled = on;
+    localStorage.setItem(SOUND_KEY, on ? "on" : "off");
+    if (on) void this.nodes?.ctx.resume();
+    this.applyLevel();
+  }
+
+  /** Volume général, 0 à 1 (mémorisé). */
+  setVolume(volume: number) {
+    this.volume = Math.min(1, Math.max(0, volume));
+    localStorage.setItem(VOLUME_KEY, String(this.volume));
+    this.applyLevel();
+  }
+
+  /** Silence pendant la pause (menu ouvert), sans toucher au choix du joueur. */
+  setPaused(paused: boolean) {
+    this.paused = paused;
+    this.applyLevel();
+  }
+
+  private level() {
+    return this.enabled && !this.paused ? this.volume : 0;
+  }
+
+  private applyLevel() {
+    if (!this.nodes) return;
+    const { ctx, master } = this.nodes;
+    master.gain.setTargetAtTime(this.level(), ctx.currentTime, 0.05);
   }
 
   private start() {
     const ctx = new AudioContext();
     const master = ctx.createGain();
-    master.gain.value = this.enabled ? 1 : 0;
+    master.gain.value = this.level();
     const comp = ctx.createDynamicsCompressor();
     master.connect(comp).connect(ctx.destination);
 

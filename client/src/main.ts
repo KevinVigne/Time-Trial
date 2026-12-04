@@ -20,6 +20,7 @@ import { KeyboardInput } from "./game/input";
 import { SkidMarks } from "./game/skid-marks";
 import { TrackView } from "./game/track-view";
 import { createTuningPanel, loadSavedTuning } from "./game/tuning-panel";
+import { OptionsMenu } from "./ui/options-menu";
 import { Api, ApiError, loadSession, saveSession, type RunResult, type Session } from "./online/api";
 import { choosePseudo } from "./online/pseudo-dialog";
 import { Hud } from "./ui/hud";
@@ -41,7 +42,7 @@ function describeResult(r: RunResult): string {
 
 async function main() {
   loadSavedTuning();
-  createTuningPanel();
+  const tuningPanel = createTuningPanel();
   const track = getTrackInfo(TRACK_SLUG)!.create();
   const physics = await createPhysics(track);
   const rules = physicsVersion(track);
@@ -76,13 +77,15 @@ async function main() {
     split = null;
     shownSplits = 0;
   };
-  input.onReset = restart;
-  hud.soundButton(audio.isEnabled, () => audio.toggle());
+  // Les raccourcis du jeu sont ignorés pendant la pause (menu d'options ouvert)
+  input.onReset = () => {
+    if (!menu.isOpen) restart();
+  };
   input.onToggleGhost = () => {
-    if (director) director.visible = !director.visible;
+    if (director && !menu.isOpen) director.visible = !director.visible;
   };
   input.onDigit = (digit) => {
-    if (timer.state.phase === "ready") director?.selectDigit(digit);
+    if (timer.state.phase === "ready" && !menu.isOpen) director?.selectDigit(digit);
   };
   const askPseudo = async () => {
     const chosen = await choosePseudo(api);
@@ -92,7 +95,40 @@ async function main() {
       apiOnline = true;
     }
   };
-  input.onChoosePseudo = () => void askPseudo();
+  input.onChoosePseudo = () => {
+    if (!menu.isOpen) void askPseudo();
+  };
+
+  let paused = false;
+  const menu = new OptionsMenu({
+    restart,
+    choosePseudo: () => void askPseudo(),
+    tuning: tuningPanel,
+    sound: {
+      get enabled() {
+        return audio.isEnabled;
+      },
+      get volume() {
+        return audio.currentVolume;
+      },
+      setEnabled: (on) => audio.setEnabled(on),
+      setVolume: (v) => audio.setVolume(v),
+    },
+    ghost: {
+      visible: () => director?.visible ?? true,
+      setVisible: (on) => {
+        if (director) director.visible = on;
+      },
+    },
+    skids: {
+      visible: () => skids.visible,
+      setVisible: (on) => (skids.visible = on),
+    },
+    onOpenChange: (open) => {
+      paused = open;
+      audio.setPaused(open);
+    },
+  });
 
   // Au démarrage : on vérifie la session gardée, ou on propose un pseudo si le serveur répond.
   void (async () => {
@@ -201,7 +237,8 @@ async function main() {
   function frame(now: number) {
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
-    acc += dt;
+    // En pause, aucun pas de physique : le chrono, le fantôme et l'enregistrement s'arrêtent
+    acc = paused ? 0 : acc + dt;
     while (acc >= STEP) {
       // Quantifiée dès maintenant : la voiture roule avec exactement ce que le fantôme
       // et le serveur rejoueront.
