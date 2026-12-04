@@ -2,8 +2,10 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Physics } from "@time-trial/shared/physics";
-import { CHASSIS_HALF, MODEL_OFFSET, MODEL_SCALE, MODEL_URL, WHEELS, WHEEL_PART_NAMES } from "@time-trial/shared/car-model";
+import { CHASSIS_HALF, WHEELS } from "@time-trial/shared/car-model";
 import { GAME } from "./art";
+import { DEFAULT_MODEL, type CarModel, type PartStyle, type Zone } from "./car-models";
+import { DEFAULT_SKIN, FINISHES, SKIN_ZONES, type Skin } from "./skin";
 
 /**
  * Représentation 3D de la voiture.
@@ -14,35 +16,6 @@ import { GAME } from "./art";
  * permet de la faire tourner, braquer et suivre la suspension indépendamment de la coque.
  * Si le fichier manque ou échoue, les formes simples restent : le jeu reste jouable.
  */
-
-type Finish = "paint" | "trim" | "keep";
-interface PartStyle {
-  color: number;
-  finish: Finish;
-  glow?: number;
-}
-
-/**
- * Livrée « Heure dorée », par pièce du modèle (planche « Voiture et fantôme ») :
- * carrosserie bleu pilote, aileron arrière et jantes jaune signal — la signature vue
- * depuis la caméra de poursuite —, nez et aileron avant blancs. Une couleur unie par
- * pièce remplace la texture de livrée d'origine. Le premier préfixe qui correspond gagne.
- */
-const LIVERY: [prefix: string, style: PartStyle][] = [
-  ["Body Halo", { color: GAME.graphite, finish: "trim" }],
-  ["Body", { color: GAME.pilotBlue, finish: "paint" }],
-  ["Rear Wing", { color: GAME.signalYellow, finish: "paint" }],
-  ["Rim_", { color: GAME.signalYellow, finish: "paint" }],
-  ["Front Wing Base", { color: GAME.bodyWhite, finish: "paint" }],
-  ["Number", { color: GAME.bodyWhite, finish: "paint" }],
-  ["Onboard Camera", { color: GAME.bodyWhite, finish: "paint" }],
-  ["Cockpit", { color: GAME.ink, finish: "trim" }],
-  ["Exhaust", { color: GAME.metal, finish: "trim" }],
-  ["Rear Light", { color: GAME.kerbRed, finish: "trim", glow: 1 }],
-  ["Tire_", { color: 0, finish: "keep" }], // flancs texturés d'origine
-  ["Bottom", { color: 0, finish: "keep" }], // fond plat, invisible en jeu
-  ["", { color: GAME.graphite, finish: "trim" }], // suspensions, rétros, volant…
-];
 
 const liveryCache = new Map<string, THREE.Material>();
 function liveryMaterial(style: PartStyle): THREE.Material {
@@ -70,13 +43,13 @@ function liveryMaterial(style: PartStyle): THREE.Material {
 const normalize = (name: string) => name.replace(/_/g, " ");
 
 /** Style d'une pièce : le nom de l'objet, ou celui de son parent pour les pièces en plusieurs morceaux. */
-function styleFor(object: THREE.Object3D): PartStyle {
+function styleFor(object: THREE.Object3D, livery: CarModel["livery"]): PartStyle {
   for (let o: THREE.Object3D | null = object; o; o = o.parent) {
     const name = normalize(o.name);
-    const hit = LIVERY.find(([prefix]) => prefix !== "" && name.startsWith(normalize(prefix)));
+    const hit = livery.find(([prefix]) => prefix !== "" && name.startsWith(normalize(prefix)));
     if (hit) return hit[1];
   }
-  return LIVERY[LIVERY.length - 1][1];
+  return livery.find(([prefix]) => prefix === "")?.[1] ?? { color: GAME.graphite, finish: "trim" };
 }
 
 /** Fantôme : blanc givré translucide, jamais coloré, pour ne pas voler la vedette au joueur. */
@@ -140,14 +113,39 @@ export class CarView {
   /** Pivots des 4 roues, dans l'ordre des roues de la physique. */
   private wheelPivots: THREE.Object3D[] = [];
   private placeholders = new THREE.Group();
+  private placeholderPivots: THREE.Object3D[] = [];
   private modelLoaded = false;
+  /** Modèle affiché (coque) et ses pivots de roues, pour pouvoir en changer. */
+  private modelRoot: THREE.Object3D | null = null;
+  private modelPivots: THREE.Object3D[] = [];
+  private loadToken = 0;
+  /**
+   * Peinture du skin : un matériau par zone, propre à cette voiture. Changer de skin
+   * modifie ces matériaux sur place, sans recharger ni refusionner le modèle.
+   */
+  private paint: Record<Zone, THREE.MeshStandardMaterial>;
 
   constructor(
     private physics: Physics,
     private options: CarViewOptions = {},
   ) {
+    this.paint = Object.fromEntries(
+      SKIN_ZONES.map(({ key }) => [key, new THREE.MeshStandardMaterial()]),
+    ) as Record<Zone, THREE.MeshStandardMaterial>;
+    this.setSkin(DEFAULT_SKIN);
     this.group.add(this.placeholders);
     this.buildPlaceholders();
+  }
+
+  /** Applique un skin (voiture du joueur ; sans effet visible sur un fantôme). */
+  setSkin(skin: Skin) {
+    const finish = FINISHES.find((f) => f.id === skin.finish) ?? FINISHES[0];
+    for (const { key } of SKIN_ZONES) {
+      const m = this.paint[key];
+      m.color.set(skin[key]);
+      m.roughness = finish.roughness;
+      m.metalness = finish.metalness;
+    }
   }
 
   /** Formes de secours : une caisse, un pare-brise et quatre cylindres. */
@@ -155,7 +153,7 @@ export class CarView {
     const ghost = this.options.ghost === true;
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(CHASSIS_HALF.x * 2, CHASSIS_HALF.y * 2, CHASSIS_HALF.z * 2),
-      ghost ? ghostMaterial : liveryMaterial({ color: GAME.pilotBlue, finish: "paint" }),
+      ghost ? ghostMaterial : this.paint.body,
     );
     body.castShadow = !ghost;
     this.placeholders.add(body);
@@ -179,27 +177,31 @@ export class CarView {
       mesh.castShadow = !ghost;
       pivot.add(mesh);
       this.placeholders.add(pivot);
-      this.wheelPivots.push(pivot);
+      this.placeholderPivots.push(pivot);
     }
+    this.wheelPivots = this.placeholderPivots;
   }
 
   /**
-   * Charge le modèle 3D et remplace les formes de secours.
-   * Ne lève pas : en cas d'échec, renvoie false et laisse les formes en place.
+   * Charge un modèle 3D et remplace ce qui est affiché (formes de secours ou autre modèle).
+   * Ne lève pas : en cas d'échec, renvoie false et garde l'affichage actuel. Si un autre
+   * chargement est demandé entre-temps, seul le dernier s'applique.
    */
-  async loadModel(): Promise<boolean> {
-    const url = `${import.meta.env.BASE_URL ?? "/"}${MODEL_URL}`;
+  async loadModel(model: CarModel = DEFAULT_MODEL): Promise<boolean> {
+    const token = ++this.loadToken;
+    const url = `${import.meta.env.BASE_URL ?? "/"}${model.url}`;
     let root: THREE.Object3D;
     try {
       root = (await new GLTFLoader().loadAsync(url)).scene;
     } catch (err) {
-      console.warn(`Modèle ${url} indisponible, formes simples conservées.`, err);
+      console.warn(`Modèle ${url} indisponible, affichage actuel conservé.`, err);
       return false;
     }
+    if (token !== this.loadToken) return false; // un autre modèle a été demandé entre-temps
 
     // Mise à l'échelle et recalage : l'origine du modèle vient sur celle du corps rigide.
-    root.scale.setScalar(MODEL_SCALE);
-    root.position.set(MODEL_OFFSET.x, MODEL_OFFSET.y, MODEL_OFFSET.z);
+    root.scale.setScalar(model.scale);
+    root.position.set(model.offset.x, model.offset.y, model.offset.z);
     this.group.add(root);
     this.group.updateMatrixWorld(true);
 
@@ -215,8 +217,9 @@ export class CarView {
         mesh.renderOrder = 1;
         return;
       }
-      const style = styleFor(mesh);
-      if (style.finish !== "keep") mesh.material = liveryMaterial(style);
+      const style = styleFor(mesh, model.livery);
+      if (style.zone) mesh.material = this.paint[style.zone];
+      else if (style.finish !== "keep") mesh.material = liveryMaterial(style);
     });
 
     // Un pivot par roue, placé sur le centre de la roue : `attach` déplace les pièces
@@ -227,10 +230,10 @@ export class CarView {
       pivot.position.set(w.x, w.yCenter, w.z);
       this.group.add(pivot);
       pivot.updateMatrixWorld(true);
-      for (const name of WHEEL_PART_NAMES[i]) {
+      for (const name of model.wheelParts[i]) {
         const part = root.getObjectByName(name);
         if (part) pivot.attach(part);
-        else console.warn(`Pièce de roue « ${name} » absente du modèle.`);
+        else console.warn(`Pièce de roue « ${name} » absente du modèle ${model.id}.`);
       }
       pivots.push(pivot);
     });
@@ -239,7 +242,15 @@ export class CarView {
     mergeByMaterial(root);
     if (ghost) for (const pivot of pivots) mergeByMaterial(pivot);
 
+    // Retire l'ancien affichage et libère ses géométries (les matériaux sont partagés)
     this.group.remove(this.placeholders);
+    for (const old of [this.modelRoot, ...this.modelPivots]) {
+      if (!old) continue;
+      this.group.remove(old);
+      old.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+    }
+    this.modelRoot = root;
+    this.modelPivots = pivots;
     this.wheelPivots = pivots;
     this.modelLoaded = true;
     return true;

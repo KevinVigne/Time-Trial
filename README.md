@@ -48,6 +48,19 @@ Le client seul suffit pour conduire : sans serveur, les temps restent locaux.
 
 Toutes les touches se changent dans **Options → Touches** (trois touches par action, mémorisées dans le navigateur). Échap et 0 à 9 sont réservés.
 
+## Voiture et skin
+
+Options (Échap) → onglet **Voiture** : choix du modèle, six livrées toutes prêtes (noms inventés), couleur de chaque zone (carrosserie, aileron arrière, nez et aileron avant, jantes) et finition (satiné, brillant, mat, métallisé). Tout s'applique en direct et reste mémorisé dans le navigateur. **Purement visuel** : la physique, la hitbox et le classement sont les mêmes pour tous les modèles (chaque modèle est recalé sur les roues simulées). Les fantômes gardent leur blanc givré.
+
+| Modèle | Fichier | Origine |
+| --- | --- | --- |
+| F1 low poly | `client/public/models/lowpolyf1.glb` | « Low Poly F1 », SainDeveloper (Fab) |
+| F1 2022 | `client/public/models/f1-2022.glb` | STL fourni par le joueur, converti par `npm run import:f1-2022 -w client -- <fichier.stl>` |
+
+Le script de conversion découpe le STL (une seule pièce, sans couleurs) en zones de peinture et en roues, recale les roues sur celles de la physique et retire les détails invisibles (boutons du volant) : environ 32 000 triangles au lieu de 49 000.
+
+> ⚠️ Licences : le dépôt est public, donc ces fichiers 3D y sont téléchargeables. Vérifier que la licence de chaque modèle autorise cette redistribution (CC0 ou CC-BY : oui ; licences « Royalty Free » des boutiques : souvent non).
+
 ## Pendant la course
 
 - **Écran dégagé** : record, fantôme, pseudo et rappel des touches ne s'affichent qu'avant le départ et après l'arrivée. Restent le chrono, le compteur de checkpoints (« CP 1/3 ») et la vitesse.
