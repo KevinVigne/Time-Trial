@@ -48,6 +48,15 @@ Le client seul suffit pour conduire : sans serveur, les temps restent locaux.
 
 Toutes les touches se changent dans **Options → Touches** (trois touches par action, mémorisées dans le navigateur). Échap et 0 à 9 sont réservés.
 
+## Pendant la course
+
+- **Écran dégagé** : record, fantôme, pseudo et rappel des touches ne s'affichent qu'avant le départ et après l'arrivée. Restent le chrono, le compteur de checkpoints (« CP 1/3 ») et la vitesse.
+- **Vitesse sur la voiture**, au-dessus de l'aileron arrière, en plus du compteur en bas.
+- **Écart à chaque checkpoint** (et à l'arrivée) :
+  - **doré** : plus rapide que ton record perso ;
+  - **bleu** : plus lent que ton record, mais plus rapide que ton dernier tour terminé ;
+  - **rouge** : en retard (écart au record).
+
 ## Administrateur
 
 Les **réglages de conduite** (touche T) et l'affichage de la **hitbox** sont réservés à l'administrateur. Pour les autres joueurs, la voiture roule toujours avec les réglages par défaut. Le rôle est stocké en base (`players.is_admin`) et ne se donne qu'en ligne de commande, jamais par l'API :

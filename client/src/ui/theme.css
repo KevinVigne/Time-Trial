@@ -14,6 +14,9 @@
   --accent-ink: #1e2638; /* texte sur l'accent */
   --ahead: #2fd3c4; /* en avance sur le fantôme */
   --behind: #ff7a50; /* en retard */
+  --split-record: #ffc93c; /* checkpoint : record perso battu (doré) */
+  --split-last: #5aa9ff; /* checkpoint : mieux que le dernier tour terminé (bleu) */
+  --split-behind: #ff5a4e; /* checkpoint : en retard (rouge) */
   --checkpoint: #19c6c0;
   --passed: #f3eee5;
   --danger: #ff8a7a;

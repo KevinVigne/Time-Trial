@@ -4,6 +4,7 @@ import "@fontsource/inter/600.css";
 import "@fontsource/barlow-condensed/700-italic.css";
 import "./ui/theme.css";
 import * as THREE from "three";
+import { HITBOXES } from "@time-trial/shared/car-model";
 import { STEP, createPhysics } from "@time-trial/shared/physics";
 import { ReplayRecorder, quantizeInput, type Replay } from "@time-trial/shared/replay";
 import { stepRun } from "@time-trial/shared/simulate";
@@ -11,7 +12,7 @@ import { RunTimer, formatDelta, formatTime } from "@time-trial/shared/timing";
 import { DEFAULT_TRACK, getTrackInfo } from "@time-trial/shared/tracks";
 import { changedTuning } from "@time-trial/shared/tuning";
 import { physicsVersion } from "@time-trial/shared/version";
-import { loadBest, saveBest, type BestRun } from "./game/best-run";
+import { loadBest, loadLast, saveBest, saveLast, type BestRun, type LastRun } from "./game/best-run";
 import { CarAudio } from "./game/car-audio";
 import { CarView } from "./game/car-view";
 import { GhostDirector } from "./game/ghost-director";
@@ -25,7 +26,7 @@ import { createTuningPanel } from "./game/tuning-panel";
 import { OptionsMenu } from "./ui/options-menu";
 import { Api, ApiError, loadSession, saveSession, type RunResult, type Session } from "./online/api";
 import { choosePseudo } from "./online/pseudo-dialog";
-import { Hud } from "./ui/hud";
+import { Hud, type SplitKind } from "./ui/hud";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
 const TRACK_SLUG = DEFAULT_TRACK;
@@ -42,6 +43,10 @@ function describeResult(r: RunResult): string {
   return `Classement : ${place} · ton record en ligne : ${formatTime(r.bestMs)}`;
 }
 
+/** Où afficher la vitesse sur la voiture : juste au-dessus de l'aileron arrière (repère du corps). */
+const REAR_WING = HITBOXES.find((b) => b.name === "aileron arrière")!;
+const REAR_SPEED_ANCHOR = new THREE.Vector3(0, REAR_WING.y + REAR_WING.hy + 0.12, REAR_WING.z - REAR_WING.hz);
+
 async function main() {
   // Réglages de conduite : valeurs par défaut tant que le serveur n'a pas confirmé un admin
   const tuningPanel = createTuningPanel();
@@ -57,10 +62,22 @@ async function main() {
   let session: Session | null = loadSession();
   let apiOnline: boolean | null = null; // null : pas encore vérifié
   let best: BestRun | null = loadBest(TRACK_SLUG, rules);
+  let lastRun: LastRun | null = loadLast(TRACK_SLUG, rules);
+
+  /**
+   * Couleur et référence d'un temps de passage : doré si le record perso est battu,
+   * bleu si seul le dernier tour terminé l'est, rouge sinon (écart au record).
+   */
+  function compare(ms: number, recordMs: number | undefined, lastMs: number | undefined) {
+    if (recordMs === undefined) return null; // premier tour : rien à comparer
+    if (ms < recordMs) return { ms: ms - recordMs, kind: "record" as SplitKind, against: "record" };
+    if (lastMs !== undefined && ms < lastMs) return { ms: ms - lastMs, kind: "last" as SplitKind, against: "dernier tour" };
+    return { ms: ms - recordMs, kind: "behind" as SplitKind, against: "record" };
+  }
   let result = ""; // message affiché à l'arrivée
   let onlineMessage = ""; // résultat de l'envoi au serveur
   let attempt = 0; // numéro de tentative : ignore les réponses d'une tentative abandonnée
-  let split: { ms: number; against: string } | null = null; // écart affiché après un checkpoint
+  let split: ReturnType<typeof compare> = null; // écart affiché après un checkpoint
   let splitUntil = 0;
   let shownSplits = 0;
   let director: GhostDirector | null = null; // choix et affichage du fantôme, créé avec la scène
@@ -299,6 +316,11 @@ async function main() {
       if (tuned) {
         result = "hors classement : réglages modifiés";
       } else {
+        // Écart final, mêmes couleurs qu'aux checkpoints (avant de mettre à jour le record)
+        split = compare(time, best?.timeMs, lastRun?.timeMs);
+        splitUntil = now + 4000;
+        lastRun = { timeMs: time, splits: run.splits, physics: rules };
+        saveLast(TRACK_SLUG, lastRun);
         const replay = recorder.finish(time, TRACK_SLUG, rules);
         if (best === null || time < best.timeMs) {
           result = best === null ? "Premier temps !" : `Record battu ! ${formatDelta(time - best.timeMs)}`;
@@ -312,14 +334,13 @@ async function main() {
       }
     }
 
-    // Écart au record au passage de chaque checkpoint, affiché quelques secondes.
+    // Écart au passage de chaque checkpoint, affiché quelques secondes.
     if (run.splits.length > shownSplits) {
       shownSplits = run.splits.length;
-      // Écart au fantôme en piste, ou à défaut au record local.
-      const against = director?.current;
-      const reference = (against ? against.splits : best?.splits)?.[shownSplits - 1];
-      if (reference != null) {
-        split = { ms: run.splits[shownSplits - 1] - reference, against: against ? against.label : "ton record" };
+      const i = shownSplits - 1;
+      const found = compare(run.splits[i], best?.splits[i], lastRun?.splits[i]);
+      if (found) {
+        split = found;
         splitUntil = now + 2500;
       }
     }
@@ -332,6 +353,7 @@ async function main() {
     trackView.update(dt);
     updateCamera(dt);
     renderer.render(scene, camera);
+    hud.setRearSpeed(run.phase === "running" ? rearSpeedPosition() : null, physics.telemetry().speedKmh);
 
     const tel = physics.telemetry();
     const ghost = director?.current ?? null;
@@ -356,6 +378,21 @@ async function main() {
     });
     requestAnimationFrame(frame);
   }
+  /** Point juste au-dessus de l'aileron arrière, projeté à l'écran. */
+  const rearPoint = new THREE.Vector3();
+  function rearSpeedPosition() {
+    rearPoint.copy(REAR_SPEED_ANCHOR).applyMatrix4(car.group.matrixWorld);
+    const distance = rearPoint.distanceTo(camera.position);
+    rearPoint.project(camera);
+    if (rearPoint.z > 1) return null; // derrière la caméra
+    const rect = renderer.domElement.getBoundingClientRect();
+    return {
+      x: rect.left + ((rearPoint.x + 1) / 2) * rect.width,
+      y: rect.top + ((1 - rearPoint.y) / 2) * rect.height,
+      scale: Math.min(1.3, Math.max(0.6, 7 / distance)),
+    };
+  }
+
   camera.position.set(track.spawn.x, 4, track.spawn.z - 10);
   requestAnimationFrame(frame);
 }
