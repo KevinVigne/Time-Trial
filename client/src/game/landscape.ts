@@ -11,6 +11,7 @@
  * Budget : ~45 000 triangles et 6 appels de dessin, arbres et rochers instanciés.
  */
 import * as THREE from "three";
+import { GROUND_UNDER_ELEVATED } from "@time-trial/shared/physics";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Track } from "@time-trial/shared/track";
 import { DECOR } from "./art";
@@ -99,13 +100,16 @@ export function createRelief(track: Track): Relief {
     return Math.sqrt(best);
   };
 
+  // Circuit en relief : le sol est creusé le long de la route (comme le sol physique), pour
+  // que les virages relevés et le tablier restent dégagés ; il remonte en s'éloignant.
+  const base = track.elevated ? GROUND_UNDER_ELEVATED : 0;
   const height = (x: number, z: number) => {
     const d = distance(x, z);
-    if (d < CLEAR_ZONE - 4) return 0;
+    if (d < CLEAR_ZONE - 4) return base;
     const n = noise(x + 1000, z - 500);
     const hills = smooth(CLEAR_ZONE - 4, 95, d) * (2.5 + 10 * n);
     const highlands = smooth(95, 280, d) * (8 + 30 * n);
-    return hills + highlands;
+    return hills + highlands + base * (1 - smooth(CLEAR_ZONE - 4, CLEAR_ZONE + 30, d));
   };
 
   return { distance, height, center, radius };

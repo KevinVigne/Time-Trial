@@ -22,7 +22,7 @@ export function stepRun(physics: Physics, timer: RunTimer, command: CarInput): b
   if (before === "ready" && isIdleInput(command)) return false;
   physics.step(command);
   const p = physics.chassis.translation();
-  timer.step(command, p.x, p.z);
+  timer.step(command, p.x, p.z, p.y);
   const after = timer.state.phase;
   return after === "running" || (before === "running" && after === "finished");
 }

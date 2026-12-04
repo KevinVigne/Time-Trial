@@ -48,6 +48,17 @@ Le client seul suffit pour conduire : sans serveur, les temps restent locaux.
 
 Toutes les touches se changent dans **Options → Touches** (trois touches par action, mémorisées dans le navigateur). Échap et 0 à 9 sont réservés.
 
+## Menu d'accueil et cartes
+
+À l'arrivée sur le site, un **menu d'accueil** : le choix des cartes au centre (plan vu du ciel coloré par l'altitude, longueur, dénivelé, ton record et le record en ligne), le style du véhicule à droite (la voiture tourne au-dessus), l'engrenage des options en bas à droite. Le jeu est en pause tant que le menu est ouvert ; on y revient par Options → **Menu principal**. Le dernier circuit joué est mémorisé ; `?piste=col-des-lacets` dans l'adresse ouvre directement un circuit.
+
+| Carte | Longueur | Relief | Particularités |
+| --- | --- | --- | --- |
+| First Steps | 1,67 km | plat | longues lignes droites, chicane, épingle à drifter |
+| Col des Lacets | 1,75 km | 29 m de dénivelé | épingles relevées à 20° en montée, tremplin (≈ 2 s de vol), spirale relevée de 450° qui passe sous elle-même, 4 checkpoints |
+
+**Relief dans le moteur** : chaque segment de circuit peut monter ou descendre (`rise`, pente adoucie ou cassure nette avec `linear`) et les virages être relevés (`bank`). Les murs suivent la pente et le dévers ; la route en relief a sa propre surface physique (le sol plat est descendu à −3 m) ; les portes ne comptent qu'à hauteur de route (passer sous un pont ne valide pas le checkpoint du dessus). La conduite se calcule dans le plan de la route, et la voiture reste collée au revêtement (alignement sur la normale de la route, appui aérodynamique, remise à plat en l'air).
+
 ## Voiture et skin
 
 Options (Échap) → onglet **Voiture** : choix du modèle, six livrées toutes prêtes (noms inventés), couleur de chaque zone (carrosserie, aileron arrière, nez et aileron avant, jantes) et finition (satiné, brillant, mat, métallisé). Tout s'applique en direct et reste mémorisé dans le navigateur. **Purement visuel** : la physique, la hitbox et le classement sont les mêmes pour tous les modèles (chaque modèle est recalé sur les roues simulées). Les fantômes gardent leur blanc givré.

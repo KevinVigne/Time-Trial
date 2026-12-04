@@ -28,7 +28,8 @@ export function autopilot(track: Track, targetSpeed = 120) {
     let nearest = 0;
     let best = Infinity;
     track.samples.forEach((sample, i) => {
-      const d = (sample.x - pos.x) ** 2 + (sample.z - pos.z) ** 2;
+      // Distance en 3D : sous un pont, l'étage du dessus est loin
+      const d = (sample.x - pos.x) ** 2 + (sample.z - pos.z) ** 2 + 4 * (sample.y - pos.y) ** 2;
       if (d < best) {
         best = d;
         nearest = i;
