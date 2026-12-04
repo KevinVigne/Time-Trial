@@ -125,12 +125,6 @@ export const BORDER_COLLIDER_PROFILE: readonly (readonly [number, number])[] = [
 export const GROUND_UNDER_ELEVATED = -3;
 /** Largeur occupée par une bordure, depuis le bord de la route. */
 export const BORDER_WIDTH = 0.8;
-/**
- * Bordure franchie : la bosse visible, sans le flanc. Elle ne touche la voiture que lancée
- * assez vite et d'assez biais (voir `physics.ts`), dans un sens comme dans l'autre : la
- * voiture monte la face et passe par-dessus.
- */
-export const BORDER_VAULT_PROFILE = BORDER_PROFILE.slice(0, 7);
 /** Vibreurs : bande roulable au bord de la route, dans les virages (largeur, m). */
 export const KERB_WIDTH = 1;
 

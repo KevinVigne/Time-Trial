@@ -49,6 +49,9 @@ interface Nodes {
   windGain: GainNode;
   kerbOsc: OscillatorNode;
   kerbGain: GainNode;
+  scrapeFilter: BiquadFilterNode;
+  scrapeGain: GainNode;
+  grassGain: GainNode;
   noise: AudioBuffer;
 }
 
@@ -60,6 +63,8 @@ export class CarAudio {
   private rpm = 0.2; // 0 à 1, lissé
   private lastSpeed = 0;
   private lastImpact = 0;
+  private wasBoosting = false;
+  private airTime = 0;
 
   constructor() {
     try {
@@ -191,7 +196,45 @@ export class CarAudio {
     kerbOsc.connect(kerbFilter).connect(kerbGain).connect(master);
     kerbOsc.start();
 
-    this.nodes = { ctx, master, engineOsc, engineFilter, engineGain, tyreFilter, tyreGain, windFilter, windGain, kerbOsc, kerbGain, noise };
+    // Frottement contre une bordure : bruit aigu et métallique (deux bandes résonantes)
+    const scrapeFilter = ctx.createBiquadFilter();
+    scrapeFilter.type = "bandpass";
+    scrapeFilter.frequency.value = 3200;
+    scrapeFilter.Q.value = 4;
+    const scrapeRing = ctx.createBiquadFilter();
+    scrapeRing.type = "peaking";
+    scrapeRing.frequency.value = 5200;
+    scrapeRing.Q.value = 12;
+    scrapeRing.gain.value = 12;
+    const scrapeGain = ctx.createGain();
+    scrapeGain.gain.value = 0;
+    loopNoise().connect(scrapeFilter).connect(scrapeRing).connect(scrapeGain).connect(master);
+
+    // Herbe : grondement sourd, plus fort avec la vitesse
+    const grassFilter = ctx.createBiquadFilter();
+    grassFilter.type = "lowpass";
+    grassFilter.frequency.value = 260;
+    const grassGain = ctx.createGain();
+    grassGain.gain.value = 0;
+    loopNoise().connect(grassFilter).connect(grassGain).connect(master);
+
+    this.nodes = {
+      ctx,
+      master,
+      engineOsc,
+      engineFilter,
+      engineGain,
+      tyreFilter,
+      tyreGain,
+      windFilter,
+      windGain,
+      kerbOsc,
+      kerbGain,
+      scrapeFilter,
+      scrapeGain,
+      grassGain,
+      noise,
+    };
   }
 
   /** Une fois par image, avec l'état de la voiture et la commande du joueur. */
@@ -231,6 +274,26 @@ export class CarAudio {
     n.kerbGain.gain.setTargetAtTime(onKerb * 0.35, now, 0.03);
     n.kerbOsc.frequency.setTargetAtTime(Math.max(8, kmh / 3.6 / 1.5), now, 0.05);
 
+    // Frottement contre une bordure
+    const scraping = tel.scrapePoint && kmh > 20 ? Math.min(1, kmh / 250) : 0;
+    n.scrapeGain.gain.setTargetAtTime(scraping * 0.3, now, scraping > 0 ? 0.02 : 0.08);
+    n.scrapeFilter.frequency.setTargetAtTime(2400 + kmh * 6 + 400 * Math.sin(now * 37), now, 0.03);
+
+    // Herbe
+    const grass = kmh > 5 ? (tel.grassWheels / 4) * Math.min(1, 0.3 + kmh / 200) : 0;
+    n.grassGain.gain.setTargetAtTime(grass * 0.45, now, 0.06);
+
+    // Boost : souffle qui monte au moment où il s'enclenche
+    if (tel.boost > 0 && !this.wasBoosting) this.whoosh();
+    this.wasBoosting = tel.boost > 0;
+
+    // Réception d'un saut : choc sourd, plus fort après un long vol
+    if (tel.airborne) this.airTime += dt;
+    else {
+      if (this.airTime > 0.25) this.impact(Math.min(1, this.airTime / 1.5) * 0.7);
+      this.airTime = 0;
+    }
+
     // Vent
     const wind = Math.min(1, kmh / 450);
     n.windGain.gain.setTargetAtTime(wind * wind * 0.3 + (tel.boost > 0 ? 0.08 : 0), now, 0.1);
@@ -247,8 +310,30 @@ export class CarAudio {
 
   /** Remise à zéro (retry) : pas de choc parce que la vitesse retombe à 0. */
   reset() {
+    this.wasBoosting = false;
+    this.airTime = 0;
     this.lastSpeed = 0;
     this.rpm = 0.2;
+  }
+
+  /** Souffle du boost : bruit dont le filtre monte vers l'aigu en une demi-seconde. */
+  private whoosh() {
+    const n = this.nodes!;
+    const t = n.ctx.currentTime;
+    const src = n.ctx.createBufferSource();
+    src.buffer = n.noise;
+    const filter = n.ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.Q.value = 1.5;
+    filter.frequency.setValueAtTime(300, t);
+    filter.frequency.exponentialRampToValueAtTime(3500, t + 0.45);
+    const gain = n.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.exponentialRampToValueAtTime(0.35, t + 0.12);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.6);
+    src.connect(filter).connect(gain).connect(n.master);
+    src.start(t, Math.random());
+    src.stop(t + 0.65);
   }
 
   private impact(strength: number) {

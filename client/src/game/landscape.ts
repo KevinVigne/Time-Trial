@@ -13,19 +13,9 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Track } from "@time-trial/shared/track";
-import { CLEAR_ZONE, createRelief, hash, noise, terrainGrid, type Relief } from "@time-trial/shared/relief";
+import { createRelief, decorFor, hash, noise, rng, terrainGrid } from "@time-trial/shared/relief";
 import { DECOR } from "./art";
 
-const MAX_TREES = 900;
-
-/** Générateur pseudo-aléatoire à graine : même paysage à chaque chargement. */
-function rng(seed: number) {
-  let s = seed >>> 0;
-  return () => {
-    s = (Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0;
-    return (s >>> 8) / 0x1000000;
-  };
-}
 
 // --- Sol ------------------------------------------------------------------------------
 
@@ -107,79 +97,7 @@ function treeModels(): THREE.BufferGeometry[] {
   return [sapin, etage, feuillu];
 }
 
-function scatterTrees(relief: Relief): THREE.Matrix4[][] {
-  const random = rng(20261203);
-  const perModel: THREE.Matrix4[][] = [[], [], []];
-  let total = 0;
-  const q = new THREE.Quaternion();
-  const up = new THREE.Vector3(0, 1, 0);
-  // Bosquets de 5 à 15 arbres, jamais une pluie uniforme ; clairières entre eux.
-  for (let attempt = 0; attempt < 700 && total < MAX_TREES; attempt++) {
-    const angle = random() * Math.PI * 2;
-    const radius = 40 + random() * (relief.radius + 120);
-    const cx = relief.center.x + Math.cos(angle) * radius;
-    const cz = relief.center.z + Math.sin(angle) * radius;
-    const dc = relief.distance(cx, cz);
-    if (dc < CLEAR_ZONE + 8 || dc > 300) continue;
-    const count = 5 + Math.floor(random() * 11);
-    const spread = 5 + random() * 9;
-    const variant = random(); // essence dominante du bosquet
-    for (let k = 0; k < count && total < MAX_TREES; k++) {
-      const x = cx + (random() - 0.5) * 2 * spread;
-      const z = cz + (random() - 0.5) * 2 * spread;
-      if (relief.distance(x, z) < CLEAR_ZONE) continue;
-      const model = random() < 0.75 ? (variant < 0.45 ? 0 : variant < 0.75 ? 1 : 2) : Math.floor(random() * 3);
-      const s = 0.8 + random() * 0.6;
-      q.setFromAxisAngle(up, random() * Math.PI * 2);
-      // Légèrement enfoncé : pas de tronc qui flotte sur une pente.
-      const pos = new THREE.Vector3(x, relief.height(x, z) - 0.4, z);
-      perModel[model].push(new THREE.Matrix4().compose(pos, q, new THREE.Vector3(s, s, s)));
-      total++;
-    }
-  }
-  return perModel;
-}
 
-function placeRocks(track: Track, relief: Relief): THREE.Matrix4[] {
-  const random = rng(7);
-  const out: THREE.Matrix4[] = [];
-  const q = new THREE.Quaternion();
-  const euler = new THREE.Euler();
-  const add = (x: number, z: number, size: number) => {
-    euler.set(random() * 0.5, random() * Math.PI * 2, random() * 0.5);
-    q.setFromEuler(euler);
-    const pos = new THREE.Vector3(x, relief.height(x, z) + size * 0.15, z);
-    out.push(new THREE.Matrix4().compose(pos, q, new THREE.Vector3(size * (1 + random() * 0.6), size, size * (1 + random() * 0.4))));
-  };
-
-  // Un groupe de rochers à l'extérieur de chaque virage : on le voit venir de loin.
-  const s = track.samples;
-  for (let i = 1; i < s.length; i++) {
-    if (!s[i].curved || s[i - 1].curved) continue;
-    let j = i;
-    while (j + 1 < s.length && s[j + 1].curved) j++;
-    const mid = s[Math.floor((i + j) / 2)];
-    let turn = s[j].yaw - s[i].yaw;
-    turn = Math.atan2(Math.sin(turn), Math.cos(turn));
-    const outside = turn > 0 ? -1 : 1; // virage à gauche : l'extérieur est à droite
-    for (let k = 0; k < 3; k++) {
-      const lateral = (23 + random() * 6) * outside;
-      const along = (random() - 0.5) * 16;
-      const p = track.poseAt(mid.s + along, lateral);
-      add(p.x, p.z, 1.6 + random() * 1.6);
-    }
-  }
-  // Rochers épars, bas, jusque près de la piste
-  for (let n = 0; n < 160 && out.length < 70; n++) {
-    const angle = random() * Math.PI * 2;
-    const radius = 20 + random() * 260;
-    const x = relief.center.x + Math.cos(angle) * radius;
-    const z = relief.center.z + Math.sin(angle) * radius;
-    if (relief.distance(x, z) < 16) continue;
-    add(x, z, 0.6 + random() * 1.4);
-  }
-  return out;
-}
 
 function instanced(geo: THREE.BufferGeometry, material: THREE.Material, matrices: THREE.Matrix4[]) {
   const mesh = new THREE.InstancedMesh(geo, material, Math.max(1, matrices.length));
@@ -229,11 +147,26 @@ export function createLandscape(track: Track): THREE.Group {
 
   const vegetation = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, flatShading: true });
   const models = treeModels();
-  scatterTrees(relief).forEach((matrices, i) => group.add(instanced(models[i], vegetation, matrices)));
+  // Arbres et rochers : placés dans shared/src/relief.ts, solides dans la physique
+  const decor = decorFor(track);
+  const up = new THREE.Vector3(0, 1, 0);
+  const perModel: THREE.Matrix4[][] = [[], [], []];
+  for (const t of decor.trees) {
+    const q = new THREE.Quaternion().setFromAxisAngle(up, t.rotY);
+    perModel[t.model].push(new THREE.Matrix4().compose(new THREE.Vector3(t.x, t.y, t.z), q, new THREE.Vector3(t.scale, t.scale, t.scale)));
+  }
+  perModel.forEach((matrices, i) => group.add(instanced(models[i], vegetation, matrices)));
 
   const rockGeo = new THREE.IcosahedronGeometry(1, 0);
   const rockMat = new THREE.MeshStandardMaterial({ color: DECOR.rock, roughness: 1, metalness: 0, flatShading: true });
-  group.add(instanced(rockGeo, rockMat, placeRocks(track, relief)));
+  const rocks = decor.rocks.map((r) =>
+    new THREE.Matrix4().compose(
+      new THREE.Vector3(r.x, r.y, r.z),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(r.rx, r.ry, r.rz)),
+      new THREE.Vector3(r.sx, r.sy, r.sz),
+    ),
+  );
+  group.add(instanced(rockGeo, rockMat, rocks));
 
   // Deux couches de montagnes, la plus lointaine plus haute et plus bleutée
   group.add(mountainRing(new THREE.Vector2(relief.center.x, relief.center.z), relief.radius + 360, 55, 140, DECOR.mountainFar, 11));

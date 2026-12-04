@@ -24,6 +24,7 @@ import { loadSkin, saveSkin } from "./game/skin";
 import { KeyboardInput } from "./game/input";
 import { KeyBindings, keyName, loadKeyboardLayout } from "./game/keybindings";
 import { SkidMarks } from "./game/skid-marks";
+import { DrivingEffects } from "./game/effects";
 import { TrackView } from "./game/track-view";
 import { createTuningPanel } from "./game/tuning-panel";
 import { MainMenu } from "./ui/main-menu";
@@ -108,6 +109,7 @@ async function main() {
   let carModel = loadCarModel();
   let skin = loadSkin();
   const skids = new SkidMarks();
+  const effects = new DrivingEffects(document.body);
   const hitboxView = new HitboxView(physics);
   const audio = new CarAudio();
   let lastCommand = quantizeInput({ throttle: 0, brake: 0, steer: 0 });
@@ -119,6 +121,7 @@ async function main() {
     recorder.reset();
     director?.restart();
     skids.clear();
+    effects.clear();
     audio.reset();
     result = "";
     onlineMessage = "";
@@ -345,6 +348,7 @@ async function main() {
   scene.add(trackView.group);
 
   scene.add(skids.mesh);
+  scene.add(effects.points);
   scene.add(hitboxView.group);
 
   const car = new CarView(physics);
@@ -488,6 +492,7 @@ async function main() {
     }
     car.update();
     skids.update();
+    effects.update(physics, paused ? 0 : dt, run.phase === "running");
     hitboxView.update();
     audio.update(physics.telemetry(), lastCommand, dt);
     director?.update(run.phase === "ready");

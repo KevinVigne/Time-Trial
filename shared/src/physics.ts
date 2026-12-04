@@ -1,7 +1,6 @@
 import RAPIER from "@dimforge/rapier3d-compat";
 import {
   BORDER_COLLIDER_PROFILE,
-  BORDER_VAULT_PROFILE,
   BORDER_WIDTH,
   KERB_WIDTH,
   lateralPoint,
@@ -119,6 +118,12 @@ export interface Telemetry {
   gear: number; // rapport engagé, 1 à 5
   /** Roues sur un vibreur (0 à 4), pour le grondement. */
   kerbWheels: number;
+  /** Roues dans l'herbe (0 à 4), pour la poussière et le son. */
+  grassWheels: number;
+  /** Point de frottement contre une bordure (étincelles), null sinon. */
+  scrapePoint: V3 | null;
+  /** Aucune roue au sol. */
+  airborne: boolean;
 }
 
 export interface Prop {
@@ -215,15 +220,102 @@ const LOW_PARTS = new Set(["aileron avant", "nez", "aileron arrière"]);
 
 export { GROUND_UNDER_ELEVATED } from "./track";
 import { GROUND_UNDER_ELEVATED } from "./track";
-import { terrainGrid } from "./relief";
+import { TREE_TRUNK, decorFor, terrainGrid } from "./relief";
 
 // Groupes de collision : les roues de la hitbox ignorent le sol.
 const GROUND = 0x0001;
 const CAR = 0x0002;
 const BORDER = 0x0004;
-/** Face de la bordure qu'on franchit : touchée seulement en « mode franchissement ». */
-const VAULT = 0x0008;
+/** Troncs d'arbres : obstacles fixes du décor. */
+const SCENERY = 0x0010;
 const ALL = 0xffff;
+/** Sommets et faces (vers l'extérieur) de l'icosaèdre de rayon 1 : la forme des rochers affichés. */
+const ICOSAHEDRON: readonly [number, number, number][] = (() => {
+  const t = (1 + Math.sqrt(5)) / 2;
+  const raw: [number, number, number][] = [
+    [-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0],
+    [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t],
+    [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1],
+  ];
+  return raw.map(([x, y, z]) => {
+    const l = Math.hypot(x, y, z);
+    return [x / l, y / l, z / l];
+  });
+})();
+const ICOSAHEDRON_FACES = [
+  0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+  3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1,
+];
+const TRUNK_SIDES = 6;
+
+interface Mesh {
+  vertices: Float32Array;
+  indices: Uint32Array;
+}
+const decorMeshCache = new WeakMap<Track, { trunks: Mesh; rocks: Mesh }>();
+
+/** Troncs (prismes à 6 pans, coiffés) et rochers du décor, en deux maillages. Mis en cache. */
+function decorMeshes(track: Track) {
+  const cached = decorMeshCache.get(track);
+  if (cached) return cached;
+  const decor = decorFor(track);
+  const tv: number[] = [];
+  const ti: number[] = [];
+  for (const t of decor.trees) {
+    const { radius, height } = TREE_TRUNK[t.model];
+    const r = radius * t.scale;
+    const top = t.y + height * t.scale;
+    const base = tv.length / 3;
+    for (let k = 0; k < TRUNK_SIDES; k++) {
+      const a = (k / TRUNK_SIDES) * Math.PI * 2;
+      const x = t.x + Math.cos(a) * r;
+      const z = t.z + Math.sin(a) * r;
+      tv.push(x, t.y, z, x, top, z);
+    }
+    tv.push(t.x, top, t.z); // centre du dessus
+    const cap = base + TRUNK_SIDES * 2;
+    for (let k = 0; k < TRUNK_SIDES; k++) {
+      const b0 = base + k * 2;
+      const b1 = base + ((k + 1) % TRUNK_SIDES) * 2;
+      // Faces tournées vers l'extérieur (angle croissant = sens horaire vu de dessus)
+      ti.push(b0, b0 + 1, b1, b1, b0 + 1, b1 + 1, cap, b1 + 1, b0 + 1);
+    }
+  }
+  const rv: number[] = [];
+  const ri: number[] = [];
+  for (const r of decor.rocks) {
+    const q = eulerXYZ(r.rx, r.ry, r.rz);
+    const base = rv.length / 3;
+    for (const [x, y, z] of ICOSAHEDRON) {
+      const p = rotateByQuat(q, x * r.sx, y * r.sy, z * r.sz);
+      rv.push(r.x + p.x, r.y + p.y, r.z + p.z);
+    }
+    for (const f of ICOSAHEDRON_FACES) ri.push(base + f);
+  }
+  const meshes = {
+    trunks: { vertices: new Float32Array(tv), indices: new Uint32Array(ti) },
+    rocks: { vertices: new Float32Array(rv), indices: new Uint32Array(ri) },
+  };
+  decorMeshCache.set(track, meshes);
+  return meshes;
+}
+
+/** Quaternion d'angles d'Euler dans l'ordre XYZ (celui de three.js par défaut). */
+function eulerXYZ(x: number, y: number, z: number) {
+  const c1 = Math.cos(x / 2);
+  const c2 = Math.cos(y / 2);
+  const c3 = Math.cos(z / 2);
+  const s1 = Math.sin(x / 2);
+  const s2 = Math.sin(y / 2);
+  const s3 = Math.sin(z / 2);
+  return {
+    x: s1 * c2 * c3 + c1 * s2 * s3,
+    y: c1 * s2 * c3 - s1 * c2 * s3,
+    z: c1 * c2 * s3 + s1 * s2 * c3,
+    w: c1 * c2 * c3 - s1 * s2 * s3,
+  };
+}
+
 /** Groupes Rapier : appartenance sur les 16 bits hauts, filtre sur les 16 bits bas. */
 const groups = (membership: number, filter: number) => (membership << 16) | filter;
 
@@ -257,6 +349,21 @@ function buildSimulation(track: Track): Simulation {
         .setFriction(1)
         .setCollisionGroups(groups(GROUND, ALL)),
     );
+    // Arbres (tronc) et rochers : solides, on les percute. Deux maillages seulement (tous les
+    // troncs, tous les rochers) : un millier de colliders séparés rendaient chaque nouvel
+    // essai (le monde est reconstruit) sensiblement plus lent.
+    const { trunks, rocks } = decorMeshes(track);
+    world.createCollider(
+      RAPIER.ColliderDesc.trimesh(trunks.vertices, trunks.indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES)
+        .setFriction(0.3)
+        .setCollisionGroups(groups(SCENERY, ALL)),
+    );
+    // Les rochers comptent comme du sol pour les roues : on peut rouler sur les petits
+    world.createCollider(
+      RAPIER.ColliderDesc.trimesh(rocks.vertices, rocks.indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES)
+        .setFriction(0.6)
+        .setCollisionGroups(groups(GROUND, ALL)),
+    );
   }
 
   // Bordures : deux rubans continus (face inclinée, dessus, flanc), sans frottement pour
@@ -264,15 +371,6 @@ function buildSimulation(track: Track): Simulation {
   const borders: RAPIER.Collider[] = [];
   if (track.bordered) {
     for (const side of [1, -1] as const) {
-      // Face franchissable, derrière la paroi : sans effet tant que la paroi est là.
-      const vault = ribbon(track.samples, BORDER_VAULT_PROFILE, side, track.width / 2);
-      world.createCollider(
-        RAPIER.ColliderDesc.trimesh(new Float32Array(vault.vertices), new Uint32Array(vault.indices), RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES)
-          .setFriction(0)
-          .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
-          .setRestitution(0)
-          .setCollisionGroups(groups(VAULT, ALL)),
-      );
       const { vertices, indices } = ribbon(track.samples, BORDER_COLLIDER_PROFILE, side, track.width / 2);
       borders.push(
         world.createCollider(
@@ -365,10 +463,10 @@ function buildSimulation(track: Track): Simulation {
         .setTranslation(b.x, b.y, b.z)
         .setDensity(0)
         .setFriction(0.1)
-        .setCollisionGroups(groups(CAR, (touchesGround ? ALL : ALL & ~GROUND) & ~VAULT)),
+        .setCollisionGroups(groups(CAR, touchesGround ? ALL : ALL & ~GROUND)),
       chassis,
     ));
-    carFilters.push((touchesGround ? ALL : ALL & ~GROUND) & ~VAULT);
+    carFilters.push(touchesGround ? ALL : ALL & ~GROUND);
   }
   // Hitbox des roues : cylindres couchés, qui touchent murs et obstacles mais pas le sol
   // (le contact au sol reste celui des rayons de suspension).
@@ -382,10 +480,10 @@ function buildSimulation(track: Track): Simulation {
         // Sans frottement : contre un mur, la roue glisse au lieu d'y grimper et de retourner la voiture
         .setFriction(0)
         .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
-        .setCollisionGroups(groups(CAR, ALL & ~GROUND & ~VAULT)),
+        .setCollisionGroups(groups(CAR, ALL & ~GROUND)),
       chassis,
     ));
-    carFilters.push(ALL & ~GROUND & ~VAULT);
+    carFilters.push(ALL & ~GROUND);
   });
 
   // Véhicule à raycast : 4 roues, avant = +z
@@ -426,12 +524,17 @@ function buildSimulation(track: Track): Simulation {
   let cursor = nearestSample(chassis.translation(), 0, track.samples.length);
   /**
    * « Mode franchissement » : lancée assez vite et d'assez biais vers une bordure, la voiture
-   * ne rencontre plus la paroi mais la face inclinée de la bordure, et passe par-dessus.
+   * saute (impulsion verticale `borderJumpLift`) et la bordure ne la touche plus le temps de
+   * passer par-dessus : cap et vitesse sont gardés.
    */
   let vaulting = false;
   let vaultFromInside = true;
   let vaultTime = 0;
   let kerbWheels = 0;
+  let grassWheels = 0;
+  /** Où la voiture frotte une bordure (null : nulle part), et si elle est en l'air. */
+  let scrapePoint: V3 | null = null;
+  let airborne = false;
 
   function nearestSample(p: V3, from: number, to: number) {
     const n = track.samples.length;
@@ -460,7 +563,7 @@ function buildSimulation(track: Track): Simulation {
     vaulting = on;
     vaultTime = 0;
     carColliders.forEach((c, i) =>
-      c.setCollisionGroups(groups(CAR, on ? (carFilters[i] | VAULT) & ~BORDER : carFilters[i])),
+      c.setCollisionGroups(groups(CAR, on ? carFilters[i] & ~BORDER : carFilters[i])),
     );
   }
 
@@ -468,17 +571,18 @@ function buildSimulation(track: Track): Simulation {
   function trackContext(t: V3, v: V3, fwd: V3, grounded: boolean) {
     cursor = nearestSample(t, cursor - 8, cursor + 9);
     const hw = track.width / 2;
-    // Vibreurs : roues au sol dans la bande du bord de route, dans un virage
+    // Vibreurs (bande du bord de route, dans un virage) et herbe (hors piste, ou sous une
+    // portion surélevée) : roues au sol qui y sont
     kerbWheels = 0;
+    grassWheels = 0;
     const sample = track.samples[cursor];
-    if (sample.curved) {
-      for (let i = 0; i < 4; i++) {
-        if (!vehicle.wheelIsInContact(i)) continue;
-        const cp = vehicle.wheelContactPoint(i);
-        if (!cp) continue;
-        const lat = Math.abs(lateralOf(cp));
-        if (lat > hw - KERB_WIDTH && lat <= hw + 0.05) kerbWheels++;
-      }
+    for (let i = 0; i < 4; i++) {
+      if (!vehicle.wheelIsInContact(i)) continue;
+      const cp = vehicle.wheelContactPoint(i);
+      if (!cp) continue;
+      const lat = Math.abs(lateralOf(cp));
+      if (sample.curved && lat > hw - KERB_WIDTH && lat <= hw + 0.05) kerbWheels++;
+      if (track.bordered && (lat > hw + BORDER_WIDTH || cp.y < sample.y - lat * Math.abs(Math.sin(sample.bank)) - 1.5)) grassWheels++;
     }
     if (!track.bordered) return;
     const lat = lateralOf(t);
@@ -514,6 +618,10 @@ function buildSimulation(track: Track): Simulation {
         angle <= T.borderJumpAngleMax
       ) {
         setVaulting(true);
+        // Saut par-dessus la bosse, cap et vitesse gardés (façon arcade) : juste assez de
+        // vitesse verticale pour passer la bordure
+        const lv = chassis.linvel();
+        chassis.setLinvel({ x: lv.x, y: Math.max(lv.y, T.borderJumpLift), z: lv.z }, true);
         vaultFromInside = fromInside;
       }
       return;
@@ -531,12 +639,13 @@ function buildSimulation(track: Track): Simulation {
   /** En l'air au pas précédent : le prochain contact au sol est une réception. */
   let landing = false;
 
-  /** La voiture touche-t-elle un obstacle (cône, caisse…) ? */
+  /** La voiture touche-t-elle un obstacle (cône, caisse…, tronc d'arbre) ? */
   function hitProp() {
     for (const c of carColliders) {
       let hit = false;
       world.contactPairsWith(c, (o) => {
-        if (hit || !o.parent()?.isDynamic()) return;
+        // Obstacle mobile (cône…) ou tronc d'arbre
+        if (hit || !(o.parent()?.isDynamic() || (o.collisionGroups() >>> 16) & SCENERY)) return;
         world.contactPair(c, o, (m) => {
           if (m.numContacts() > 0) hit = true;
         });
@@ -630,14 +739,27 @@ function buildSimulation(track: Track): Simulation {
     for (let i = 0; i < 4; i++) if (vehicle.wheelIsInContact(i)) contacts++;
     // Contre une bordure ? (on glisse le long, voir plus bas)
     let onBorder = false;
+    scrapePoint = null;
     for (const c of carColliders) {
       for (const b of borders) {
-        world.contactPair(c, b, (manifold) => {
-          if (manifold.numContacts() > 0) onBorder = true;
+        world.contactPair(c, b, (manifold, flipped) => {
+          if (manifold.numContacts() === 0) return;
+          onBorder = true;
+          // Point de frottement (étincelles, côté affichage) : point de contact du côté de la
+          // voiture, ramené dans le repère du monde
+          if (!scrapePoint) {
+            const local = flipped ? manifold.localContactPoint2(0) : manifold.localContactPoint1(0);
+            if (local) {
+              const ct = c.translation();
+              const p = rotateByQuat(c.rotation(), local.x, local.y, local.z);
+              scrapePoint = { x: ct.x + p.x, y: ct.y + p.y, z: ct.z + p.z };
+            }
+          }
         });
       }
     }
     const grounded = contacts >= 2;
+    airborne = contacts === 0;
     trackContext(t, v, fwd, grounded);
 
     // Rapport engagé (sert à la pause de passage et à l'affichage)
@@ -705,6 +827,8 @@ function buildSimulation(track: Track): Simulation {
         if (-fwdSpeed * 3.6 < T.reverseMaxKmh) accel = -T.reverseAccel;
       } else if (input.throttle > 0 && shiftTimer === 0) {
         accel = input.throttle * curve(ACCEL_BY_KMH, Math.max(0, fwdSpeed) * 3.6) * T.power;
+        // Herbe : le moteur passe moins bien au sol
+        accel *= 1 - (grassWheels / 4) * (1 - T.grassPower);
       }
       if (drifting) {
         // Pendant un drift, le moteur pousse dans le sens de la glisse
@@ -719,6 +843,8 @@ function buildSimulation(track: Track): Simulation {
       if (onBorder) decel += T.borderScrape;
       // Vibreur : chaque roue dessus freine d'un quart de `kerbDecel`
       if (kerbWheels > 0) decel += (T.kerbDecel * kerbWheels) / 4;
+      // Herbe : un peu de frottement en plus
+      if (grassWheels > 0) decel += (T.grassDrag * grassWheels) / 4;
 
       // Montée : comme dans Trackmania, la pente ne ralentit presque pas (la part de la
       // gravité qui freine dans l'axe de la voiture est compensée à `slopeAssist`).
@@ -763,7 +889,9 @@ function buildSimulation(track: Track): Simulation {
           // ferait retourner la vitesse vers l'avant en marche arrière).
           const velSlip = wrapAngle(Math.atan2(vx, vz) - carYaw);
           const toward = fwdSpeed >= 0 ? -velSlip : wrapAngle(Math.PI - velSlip);
-          const maxTurn = (T.gripAccel / speed) * STEP;
+          // Herbe : moins d'adhérence, la voiture glisse (façon Trackmania)
+          const grip = T.gripAccel * (1 - (grassWheels / 4) * (1 - T.grassGrip));
+          const maxTurn = (grip / speed) * STEP;
           [vx, vz] = rotate(vx, vz, Math.max(-maxTurn, Math.min(maxTurn, toward)));
         }
       }
@@ -792,7 +920,7 @@ function buildSimulation(track: Track): Simulation {
         },
         true,
       );
-      if (onBorder) dampRoll();
+      if (onBorder || vaulting) dampRoll(); // franchir une bordure ne fait pas partir en tonneau
       const press = Math.min(T.downforce * speed * speed, T.downforceMax) * STEP;
       const lv = chassis.linvel();
       chassis.setLinvel({ x: lv.x - up.x * press, y: lv.y - up.y * press, z: lv.z - up.z * press }, true);
@@ -821,7 +949,7 @@ function buildSimulation(track: Track): Simulation {
         },
         true,
       );
-      if (onBorder) dampRoll();
+      if (onBorder || vaulting) dampRoll(); // franchir une bordure ne fait pas partir en tonneau
       chassis.setAngularDamping(T.airAngularDamping);
     }
     boostTimer = Math.max(0, boostTimer - STEP);
@@ -861,7 +989,7 @@ function buildSimulation(track: Track): Simulation {
   }
 
   function telemetry(): Telemetry {
-    return { speedKmh: speedKmh(), boost: boostTimer, drifting, slipDeg: (slip * 180) / Math.PI, gear, kerbWheels };
+    return { speedKmh: speedKmh(), boost: boostTimer, drifting, slipDeg: (slip * 180) / Math.PI, gear, kerbWheels, grassWheels, scrapePoint, airborne };
   }
 
   function respawn(pose: Pose, speed: number) {
