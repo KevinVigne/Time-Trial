@@ -4,8 +4,8 @@ import {
   BORDER_WIDTH,
   KERB_WIDTH,
   lateralPoint,
+  roadNormal,
   leftOf,
-  forwardOf,
   ribbon,
   type Obstacle,
   type Pose,
@@ -47,6 +47,8 @@ export const NO_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0 };
 // La géométrie (châssis, position et rayon des roues) vient du modèle 3D : voir car-model.ts.
 // Les valeurs de conduite (moteur, direction, drift, suspension…) sont dans tuning.ts.
 const SUSPENSION_REST = 0.35;
+/** Contre une bordure : vitesse max (m/s) qui éloigne la voiture de la route. */
+const BORDER_MAX_LIFT = 1.5;
 /** Force max par roue (N) : de quoi porter ~20 g, jamais atteinte en pratique. */
 const SUSPENSION_MAX_FORCE = 50_000;
 
@@ -450,8 +452,6 @@ function buildSimulation(track: Track): Simulation {
   );
   // Hitbox de la carrosserie : plusieurs pavés qui suivent la forme de la F1
   const carColliders: RAPIER.Collider[] = [];
-  /** Filtre de collision de chaque pièce, hors « mode franchissement ». */
-  const carFilters: number[] = [];
   for (const b of HITBOXES) {
     // Ailerons et nez frôlent la route (entrée d'un virage relevé, bas d'une pente) : ils ne
     // touchent que murs et obstacles. Sinon la détection de choc à haute vitesse (CCD)
@@ -466,7 +466,6 @@ function buildSimulation(track: Track): Simulation {
         .setCollisionGroups(groups(CAR, touchesGround ? ALL : ALL & ~GROUND)),
       chassis,
     ));
-    carFilters.push(touchesGround ? ALL : ALL & ~GROUND);
   }
   // Hitbox des roues : cylindres couchés, qui touchent murs et obstacles mais pas le sol
   // (le contact au sol reste celui des rayons de suspension).
@@ -483,7 +482,6 @@ function buildSimulation(track: Track): Simulation {
         .setCollisionGroups(groups(CAR, ALL & ~GROUND)),
       chassis,
     ));
-    carFilters.push(ALL & ~GROUND);
   });
 
   // Véhicule à raycast : 4 roues, avant = +z
@@ -513,23 +511,9 @@ function buildSimulation(track: Track): Simulation {
   let driftTime = 0;
   let slip = 0;
   let yawRate = 0;
-  // --- Repère de la piste, bordures franchissables, vibreurs ---
-  /** Demi-largeur et demi-longueur de la voiture (hitbox), pour la situer par rapport aux bords. */
-  const CAR_HALF_WIDTH = Math.max(
-    ...HITBOXES.map((b) => Math.abs(b.x) + b.hx),
-    ...WHEELS.map((w, i) => Math.abs(w.x) + TIRE_HALF_WIDTH[i]),
-  );
-  const CAR_HALF_LENGTH = Math.max(...HITBOXES.map((b) => Math.abs(b.z) + b.hz));
+  // --- Repère de la piste : vibreurs, herbe ---
   /** Échantillon de la piste le plus proche de la voiture (suivi pas à pas). */
   let cursor = nearestSample(chassis.translation(), 0, track.samples.length);
-  /**
-   * « Mode franchissement » : lancée assez vite et d'assez biais vers une bordure, la voiture
-   * saute (impulsion verticale `borderJumpLift`) et la bordure ne la touche plus le temps de
-   * passer par-dessus : cap et vitesse sont gardés.
-   */
-  let vaulting = false;
-  let vaultFromInside = true;
-  let vaultTime = 0;
   let kerbWheels = 0;
   let grassWheels = 0;
   /** Où la voiture frotte une bordure (null : nulle part), et si elle est en l'air. */
@@ -559,16 +543,8 @@ function buildSimulation(track: Track): Simulation {
     return ((pt.x - p.x) * l.x + (pt.z - p.z) * l.z) / Math.max(0.3, Math.cos(p.bank));
   }
 
-  function setVaulting(on: boolean) {
-    vaulting = on;
-    vaultTime = 0;
-    carColliders.forEach((c, i) =>
-      c.setCollisionGroups(groups(CAR, on ? carFilters[i] & ~BORDER : carFilters[i])),
-    );
-  }
-
   /** Bordures et vibreurs : où est la voiture dans le repère de la piste, et que fait-elle. */
-  function trackContext(t: V3, v: V3, fwd: V3, grounded: boolean) {
+  function trackContext(t: V3) {
     cursor = nearestSample(t, cursor - 8, cursor + 9);
     const hw = track.width / 2;
     // Vibreurs (bande du bord de route, dans un virage) et herbe (hors piste, ou sous une
@@ -584,54 +560,6 @@ function buildSimulation(track: Track): Simulation {
       if (sample.curved && lat > hw - KERB_WIDTH && lat <= hw + 0.05) kerbWheels++;
       if (track.bordered && (lat > hw + BORDER_WIDTH || cp.y < sample.y - lat * Math.abs(Math.sin(sample.bank)) - 1.5)) grassWheels++;
     }
-    if (!track.bordered) return;
-    const lat = lateralOf(t);
-    const side = lat >= 0 ? 1 : -1;
-    const l = leftOf(sample.yaw);
-    // Débord de la voiture vers le côté : sa demi-largeur si elle est dans l'axe, jusqu'à
-    // sa demi-longueur si elle arrive de face
-    const fh = Math.hypot(fwd.x, fwd.z) || 1;
-    const across = Math.abs(fwd.x * l.x + fwd.z * l.z) / fh;
-    const reach = across * CAR_HALF_LENGTH + Math.sqrt(1 - across * across) * CAR_HALF_WIDTH;
-    const inside = hw - Math.abs(lat) - reach; // jour entre la voiture et la bordure, côté piste
-    const outside = Math.abs(lat) - reach - (hw + BORDER_WIDTH); // pareil, côté extérieur
-    if (!vaulting) {
-      // Seulement à hauteur de route : pas sous une portion surélevée ni loin au-dessus
-      const roadY = sample.y - lat * Math.sin(sample.bank);
-      if (Math.abs(t.y - roadY) > 2.5) return;
-      const f = forwardOf(sample.yaw);
-      const outward = (v.x * l.x + v.z * l.z) * side; // vitesse vers l'extérieur de la piste
-      const along = Math.abs(v.x * f.x + v.z * f.z);
-      const kmh = Math.hypot(v.x, v.y, v.z) * 3.6;
-      // Dans les deux sens : de la piste vers l'extérieur, ou de l'extérieur vers la piste
-      const fromInside = Math.abs(lat) < hw;
-      const toward = fromInside ? outward : -outward; // vitesse vers la bordure
-      const gap = fromInside ? inside : outside;
-      const angle = (Math.atan2(toward, along) * 180) / Math.PI;
-      // À grande vitesse latérale, la voiture avance de plusieurs dizaines de cm par pas
-      if (
-        toward > 0 &&
-        gap > -0.5 &&
-        gap < 0.3 + toward * STEP * 3 &&
-        kmh >= T.borderJumpKmh &&
-        angle >= T.borderJumpAngle &&
-        angle <= T.borderJumpAngleMax
-      ) {
-        setVaulting(true);
-        // Saut par-dessus la bosse, cap et vitesse gardés (façon arcade) : juste assez de
-        // vitesse verticale pour passer la bordure
-        const lv = chassis.linvel();
-        chassis.setLinvel({ x: lv.x, y: Math.max(lv.y, T.borderJumpLift), z: lv.z }, true);
-        vaultFromInside = fromInside;
-      }
-      return;
-    }
-    vaultTime += STEP;
-    // Fin du franchissement : voiture entièrement de l'autre côté (la paroi revient derrière
-    // elle), ou retombée entièrement du côté d'où elle venait.
-    const across2 = vaultFromInside ? outside : inside;
-    const back = vaultFromInside ? inside : outside;
-    if (across2 > 0.1 || (back > 0.1 && grounded && vaultTime > 0.3)) setVaulting(false);
   }
 
   /** Vitesse dans le plan de la route au pas précédent (−1 : en l'air ou inconnue). */
@@ -760,7 +688,7 @@ function buildSimulation(track: Track): Simulation {
     }
     const grounded = contacts >= 2;
     airborne = contacts === 0;
-    trackContext(t, v, fwd, grounded);
+    trackContext(t);
 
     // Rapport engagé (sert à la pause de passage et à l'affichage)
     let newGear = 1;
@@ -920,7 +848,7 @@ function buildSimulation(track: Track): Simulation {
         },
         true,
       );
-      if (onBorder || vaulting) dampRoll(); // franchir une bordure ne fait pas partir en tonneau
+      if (onBorder) dampRoll();
       const press = Math.min(T.downforce * speed * speed, T.downforceMax) * STEP;
       const lv = chassis.linvel();
       chassis.setLinvel({ x: lv.x - up.x * press, y: lv.y - up.y * press, z: lv.z - up.z * press }, true);
@@ -949,7 +877,7 @@ function buildSimulation(track: Track): Simulation {
         },
         true,
       );
-      if (onBorder || vaulting) dampRoll(); // franchir une bordure ne fait pas partir en tonneau
+      if (onBorder) dampRoll();
       chassis.setAngularDamping(T.airAngularDamping);
     }
     boostTimer = Math.max(0, boostTimer - STEP);
@@ -975,6 +903,21 @@ function buildSimulation(track: Track): Simulation {
     // Les rayons de suspension ne voient que la route, le sol et les obstacles : jamais les
     // bordures, sinon les roues « monteraient » dessus.
     vehicle.updateVehicle(STEP, undefined, groups(ALL, ~BORDER & 0xffff));
+    // Contre une bordure, le choc ne fait pas décoller : les parties inclinées de la coque
+    // (nez, ailerons) changeaient un choc de biais à grande vitesse en saut de plusieurs
+    // mètres, assez pour passer par-dessus la bordure. La vitesse qui éloigne de la route
+    // est plafonnée.
+    if (onBorder && track.bordered) {
+      const i = cursor;
+      const n = roadNormal(track.samples[Math.max(0, i - 1)], track.samples[Math.min(track.samples.length - 1, i + 1)]);
+      const bv = chassis.linvel();
+      const away = dot(bv, n) - BORDER_MAX_LIFT;
+      if (away > 0) chassis.setLinvel({ x: bv.x - n.x * away, y: bv.y - n.y * away, z: bv.z - n.z * away }, true);
+    }
+    // Détection des chocs anticipée sur au moins deux pas de déplacement : à 400 km/h, la
+    // voiture avance de près de 2 m par pas.
+    const lv = chassis.linvel();
+    chassis.setSoftCcdPrediction(Math.max(2, Math.hypot(lv.x, lv.y, lv.z) * STEP * 2.5));
     world.step();
   }
 
@@ -1000,7 +943,6 @@ function buildSimulation(track: Track): Simulation {
     drifting = false;
     lastPlanar = -1;
     landing = false;
-    if (vaulting) setVaulting(false);
     cursor = nearestSample(pose, 0, track.samples.length);
     boostTimer = 0;
     shiftTimer = 0;

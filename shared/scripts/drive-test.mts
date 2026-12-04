@@ -268,19 +268,32 @@ section("Bordures, vibreurs et pentes");
     const yaw = sp.yaw + (deg * Math.PI) / 180;
     p.respawn({ ...sp, yaw, x: sp.x + Math.sin(sp.yaw) * 40, z: sp.z + Math.cos(sp.yaw) * 40 }, kmh / 3.6);
     const l = leftOf(sp.yaw);
-    for (let i = 0; i < frames; i++) p.step(GO);
-    const t = p.chassis.translation();
-    const r = { lat: Math.abs((t.x - sp.x) * l.x + (t.z - sp.z) * l.z), kmh: p.speedKmh() };
+    let lat = 0; // écart latéral le plus grand atteint
+    for (let i = 0; i < frames; i++) {
+      p.step(GO);
+      const t = p.chassis.translation();
+      lat = Math.max(lat, Math.abs((t.x - sp.x) * l.x + (t.z - sp.z) * l.z));
+    }
+    const r = { lat, kmh: p.speedKmh() };
     p.dispose();
     return r;
   }
   const edge = track.width / 2 + BORDER_WIDTH; // extérieur de la bordure
   const graze = await towardBorder(200, 8);
   check("frôler une bordure : on glisse le long, presque sans perte", graze.lat < edge && graze.kmh > 225, `(${graze.kmh.toFixed(0)} km/h)`);
-  const slowHit = await towardBorder(120, 40);
-  check("trop lent pour franchir : la bordure reste un mur", slowHit.lat < edge);
-  const jump = await towardBorder(250, 45);
-  check("vite et de biais : on passe par-dessus la bordure", jump.lat > edge + 3, `(${(jump.lat - edge).toFixed(0)} m au-delà)`);
+  // Les bordures sont toujours solides : on s'y appuie, on ne passe jamais par-dessus
+  let crossed = 0;
+  let tries = 0;
+  for (const kmh of [150, 250, 350]) {
+    for (const deg of [10, 25, 45, 70]) {
+      for (const sign of [1, -1]) {
+        const hit = await towardBorder(kmh, deg * sign, 90);
+        tries++;
+        if (hit.lat > edge) crossed++;
+      }
+    }
+  }
+  check("les bordures tiennent, même tapées vite et de biais", crossed === 0, `(${crossed}/${tries} traversées, jusqu'à 350 km/h et 70°)`);
   {
     // Hors piste : le décor est solide, et on revient sur la piste par-dessus la bordure
     const relief = createRelief(track);
@@ -301,7 +314,7 @@ section("Bordures, vibreurs et pentes");
     }
     check("hors piste, les collines sont solides", maxY > 5 && under === 0, `(montée jusqu'à ${maxY.toFixed(1)} m)`);
     p.dispose();
-    for (const [kmh, ok] of [[220, true], [120, false]] as const) {
+    for (const kmh of [120, 250]) {
       const q = await createPhysics(track);
       const from = start(16);
       q.respawn({ ...sp, x: from.x, y: 0, z: from.z, yaw: sp.yaw - (40 * Math.PI) / 180 }, kmh / 3.6);
@@ -311,10 +324,7 @@ section("Bordures, vibreurs et pentes");
         const t = q.chassis.translation();
         minLat = Math.min(minLat, Math.abs((t.x - sp.x) * l.x + (t.z - sp.z) * l.z));
       }
-      check(
-        ok ? "depuis l'herbe, vite et de biais : retour sur la piste par-dessus la bordure" : "depuis l'herbe, trop lent : la bordure arrête la voiture",
-        ok ? minLat < track.width / 2 : minLat > track.width / 2 + BORDER_WIDTH,
-      );
+      check(`depuis l'herbe à ${kmh} km/h : la bordure arrête la voiture`, minLat > track.width / 2 + BORDER_WIDTH);
       q.dispose();
     }
   }
