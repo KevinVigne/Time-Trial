@@ -96,15 +96,18 @@ const ARC_MAX_DEG = 1.5;
 
 /**
  * Profil des bordures, style Trackmania : (écart au bord de la route, hauteur) en mètres,
- * de la route vers l'extérieur. Face intérieure inclinée à ~80°, dessus arrondi, puis le
- * flanc extérieur qui descend sous la route (il habille le tablier des parties en hauteur).
+ * de la route vers l'extérieur. Une bosse symétrique (faces inclinées à ~80° côté piste et
+ * côté extérieur, dessus arrondi), puis un flanc qui descend sous la route (il habille le
+ * tablier des parties en hauteur).
  */
 export const BORDER_PROFILE: readonly (readonly [number, number])[] = [
   [0, 0],
   [0.12, 0.68],
   [0.24, 0.92],
-  [0.44, 1.02],
-  [0.8, 1.02],
+  [0.4, 1.02],
+  [0.56, 0.92],
+  [0.68, 0.68],
+  [0.8, 0],
   [0.8, -0.9],
 ];
 /**
@@ -118,14 +121,16 @@ export const BORDER_COLLIDER_PROFILE: readonly (readonly [number, number])[] = [
   [0.8, 2.2],
   [0.8, -0.9],
 ];
+/** Hauteur du sol plat sous un circuit en relief (m). */
+export const GROUND_UNDER_ELEVATED = -3;
 /** Largeur occupée par une bordure, depuis le bord de la route. */
 export const BORDER_WIDTH = 0.8;
 /**
- * Bordure franchie : face inclinée et dessus de la bordure visible, sans le flanc. Elle ne
- * touche la voiture que lancée assez vite et d'assez biais (voir `physics.ts`) : la voiture
- * monte la face et passe par-dessus.
+ * Bordure franchie : la bosse visible, sans le flanc. Elle ne touche la voiture que lancée
+ * assez vite et d'assez biais (voir `physics.ts`), dans un sens comme dans l'autre : la
+ * voiture monte la face et passe par-dessus.
  */
-export const BORDER_VAULT_PROFILE = BORDER_PROFILE.slice(0, 5);
+export const BORDER_VAULT_PROFILE = BORDER_PROFILE.slice(0, 7);
 /** Vibreurs : bande roulable au bord de la route, dans les virages (largeur, m). */
 export const KERB_WIDTH = 1;
 
