@@ -6,8 +6,9 @@
  * Le STL n'a ni matériaux ni noms : on le découpe en pièces connexes, puis on range chaque
  * pièce par sa position (roues, aileron avant, aileron arrière, pièces techniques,
  * carrosserie). Le résultat est écrit directement dans le repère du corps physique :
- *   - les roues sont recentrées sur les roues simulées et mises à leur rayon, pour qu'elles
- *     touchent le sol et tournent comme dans la physique ;
+ *   - les roues du STL (pneus creux, facettes qui scintillent en tournant) sont remplacées
+ *     par des roues générées : pneu plein, jante à cinq branches, au rayon et à la largeur
+ *     des roues simulées ;
  *   - la carrosserie est mise à l'échelle sur l'empattement et la voie de la physique.
  * La physique ne change donc pas d'un modèle à l'autre : le choix du modèle est cosmétique.
  *
@@ -18,7 +19,7 @@ import { Document, NodeIO } from "@gltf-transform/core";
 import * as THREE from "three";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { mergeVertices, toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { CHASSIS_REST_HEIGHT, WHEELS } from "@time-trial/shared/car-model";
+import { CHASSIS_REST_HEIGHT, TIRE_HALF_WIDTH, WHEELS } from "@time-trial/shared/car-model";
 
 const input = process.argv[2];
 const output = new URL("../public/models/f1-2022.glb", import.meta.url).pathname;
@@ -142,29 +143,8 @@ for (const part of parts.values()) {
     dropped += part.tris.length;
     continue;
   }
-  const wheel = wheelOf(part);
-  if (wheel !== null) {
-    const w = WHEELS[wheel];
-    const srcCenter = new THREE.Vector3(
-      wheel % 2 === 0 ? SRC.centerX + SRC.halfTrack : SRC.centerX - SRC.halfTrack,
-      wheel < 2 ? SRC.frontAxleY : SRC.rearAxleY,
-      SRC.wheelCenterZ,
-    );
-    const k = w.radius / SRC.wheelRadius;
-    for (const t of part.tris) {
-      // Jante : triangles proches de l'axe ; pneu : la bande extérieure
-      const c = [0, 1, 2].map((i) => new THREE.Vector3().fromBufferAttribute(pos, index[t + i]));
-      const centroid = c[0].clone().add(c[1]).add(c[2]).divideScalar(3);
-      const radial = Math.hypot(centroid.y - srcCenter.y, centroid.z - srcCenter.z);
-      const name = `${radial < SRC.wheelRadius * 0.62 ? "Rim" : "Tire"}_${WHEEL_SUFFIX[wheel]}`;
-      for (const v of c) {
-        const d = v.clone().sub(srcCenter).multiplyScalar(k);
-        // Même passage de repère que la carrosserie, sans translation : axe x conservé
-        push(name, w.x + d.x, w.yCenter + d.z, w.z - d.y);
-      }
-    }
-    continue;
-  }
+  // Roues d'origine : remplacées plus bas par des roues générées
+  if (wheelOf(part) !== null) continue;
   const name = ZONE_NAME[zoneOf(part)];
   for (const t of part.tris) {
     for (let k = 0; k < 3; k++) {
@@ -173,6 +153,73 @@ for (const part of parts.values()) {
     }
   }
 }
+
+// --- Roues générées ---
+/**
+ * Roue au centre et au rayon d'une roue simulée, axe le long de x :
+ *  - pneu (Tire_*) : bande de roulement et flancs arrondis, plus un moyeu sombre ;
+ *  - jante (Rim_*) : cerclage et cinq branches, à la couleur du skin. Les branches
+ *    rendent la rotation visible.
+ */
+function addWheel(i: number) {
+  const w = WHEELS[i];
+  const R = w.radius;
+  const half = TIRE_HALF_WIDTH[i];
+  const rimR = R * 0.64; // jante de 18 pouces sur pneu taille basse, comme en F1 depuis 2022
+  const toWheel = (g: THREE.BufferGeometry) => {
+    g.rotateZ(-Math.PI / 2); // axe du tour (y) → axe de la roue (x)
+    g.translate(w.x, w.yCenter, w.z);
+    return g;
+  };
+  const emit = (name: string, g: THREE.BufferGeometry) => {
+    const ng = g.index ? g.toNonIndexed() : g;
+    const p = ng.attributes.position;
+    for (let k = 0; k < p.count; k++) push(name, p.getX(k), p.getY(k), p.getZ(k));
+  };
+  const suffix = WHEEL_SUFFIX[i];
+
+  // Pneu : profil (rayon, position le long de l'axe) tourné autour de l'axe de la roue
+  const shoulder = Math.min(0.06, half * 0.35);
+  const profile: THREE.Vector2[] = [];
+  // Flanc −x, épaule −x, bande de roulement, épaule +x, flanc +x
+  profile.push(new THREE.Vector2(rimR, -half + 0.015));
+  for (let k = 0; k <= 6; k++) {
+    const a = (k / 6) * (Math.PI / 2); // 0 → 90°
+    profile.push(new THREE.Vector2(R - shoulder + Math.sin(a) * shoulder, -half + shoulder - Math.cos(a) * shoulder));
+  }
+  for (let k = 0; k <= 6; k++) {
+    const a = (k / 6) * (Math.PI / 2);
+    profile.push(new THREE.Vector2(R - shoulder + Math.cos(a) * shoulder, half - shoulder + Math.sin(a) * shoulder));
+  }
+  profile.push(new THREE.Vector2(rimR, half - 0.015));
+  emit(`Tire_${suffix}`, toWheel(new THREE.LatheGeometry(profile, 48)));
+
+  // Fond de jante sombre (moyeu), légèrement en retrait des deux côtés
+  const hub = new THREE.CylinderGeometry(rimR, rimR, 2 * half - 0.08, 40);
+  emit(`Tire_${suffix}`, toWheel(hub));
+
+  // Jante : cerclage (anneau fin) et cinq branches, de chaque côté
+  for (const side of [-1, 1]) {
+    const x = side * (half - 0.03);
+    const ring = new THREE.CylinderGeometry(rimR, rimR, 0.03, 40, 1, true);
+    ring.translate(0, x, 0);
+    emit(`Rim_${suffix}`, toWheel(ring));
+    const lip = new THREE.RingGeometry(rimR - 0.03, rimR, 40);
+    lip.rotateX(side > 0 ? -Math.PI / 2 : Math.PI / 2);
+    lip.translate(0, x + side * 0.016, 0);
+    emit(`Rim_${suffix}`, toWheel(lip));
+    for (let k = 0; k < 5; k++) {
+      const spoke = new THREE.BoxGeometry(0.045, 0.025, rimR - 0.03);
+      spoke.translate(0, x + side * 0.012, (rimR - 0.03) / 2);
+      spoke.rotateY((k / 5) * Math.PI * 2);
+      emit(`Rim_${suffix}`, toWheel(spoke));
+    }
+    const cap = new THREE.CylinderGeometry(0.05, 0.05, 0.03, 16);
+    cap.translate(0, x + side * 0.012, 0);
+    emit(`Rim_${suffix}`, toWheel(cap));
+  }
+}
+WHEELS.forEach((_, i) => addWheel(i));
 
 // --- Écriture du GLB ---
 const doc = new Document();
