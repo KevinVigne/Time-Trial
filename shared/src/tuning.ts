@@ -46,7 +46,6 @@ const PARAMS = [
   { key: "grassGrip", label: "Adhérence dans l'herbe (× route)", group: "Châssis", min: 0.02, max: 1, step: 0.01, value: 0.12 },
   { key: "grassPower", label: "Accélération dans l'herbe (× route)", group: "Châssis", min: 0.1, max: 1, step: 0.05, value: 0.6 },
   { key: "grassDrag", label: "Frottement de l'herbe, 4 roues (m/s²)", group: "Châssis", min: 0, max: 30, step: 0.5, value: 3 },
-  { key: "kerbDecel", label: "Freinage des vibreurs, 4 roues dessus (m/s²)", group: "Châssis", min: 0, max: 40, step: 0.5, value: 8 },
   { key: "borderKeep", label: "Frôlement de bordure rendu (perte max, ×|v|)", group: "Châssis", min: 0, max: 0.5, step: 0.01, value: 0.12 },
   { key: "borderAlign", label: "Alignement le long d'une bordure (1/s)", group: "Châssis", min: 0, max: 30, step: 0.5, value: 10 },
   { key: "roadAlign", label: "Alignement sur la route (1/s)", group: "Châssis", min: 0, max: 30, step: 0.5, value: 8 },

@@ -11,11 +11,11 @@
  */
 import { CENTER_OF_MASS, CHASSIS_INERTIA, CHASSIS_MASS, HITBOXES, TIRE_HALF_WIDTH, WHEELS } from "./car-model";
 import { PHYSICS_HZ, SETTLE_STEPS } from "./physics";
-import { BORDER_COLLIDER_PROFILE, KERB_WIDTH, type Track } from "./track";
+import { BORDER_COLLIDER_PROFILE, type Track } from "./track";
 import { defaultTuning } from "./tuning";
 
 /** À incrémenter à chaque changement de logique dans physics.ts, timing.ts ou replay.ts. */
-export const RULES_VERSION = 13;
+export const RULES_VERSION = 14;
 
 /** Hachage FNV-1a 32 bits, suffisant pour détecter un changement (pas pour la sécurité). */
 function fnv1a(text: string): string {
@@ -48,7 +48,7 @@ export function physicsVersion(track: Track): string {
     wheels: WHEELS,
   };
   const layout = {
-    border: [BORDER_COLLIDER_PROFILE, KERB_WIDTH],
+    border: BORDER_COLLIDER_PROFILE,
     boostPads: track.boostPads,
     obstacles: track.obstacles,
     finish: track.finishLine,

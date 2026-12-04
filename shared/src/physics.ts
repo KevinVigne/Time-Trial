@@ -2,7 +2,6 @@ import RAPIER from "@dimforge/rapier3d-compat";
 import {
   BORDER_COLLIDER_PROFILE,
   BORDER_WIDTH,
-  KERB_WIDTH,
   lateralPoint,
   roadNormal,
   leftOf,
@@ -118,8 +117,6 @@ export interface Telemetry {
   drifting: boolean;
   slipDeg: number; // angle entre le nez de la voiture et sa trajectoire
   gear: number; // rapport engagé, 1 à 5
-  /** Roues sur un vibreur (0 à 4), pour le grondement. */
-  kerbWheels: number;
   /** Roues dans l'herbe (0 à 4), pour la poussière et le son. */
   grassWheels: number;
   /** Point de frottement contre une bordure (étincelles), null sinon. */
@@ -511,10 +508,9 @@ function buildSimulation(track: Track): Simulation {
   let driftTime = 0;
   let slip = 0;
   let yawRate = 0;
-  // --- Repère de la piste : vibreurs, herbe ---
+  // --- Repère de la piste : herbe ---
   /** Échantillon de la piste le plus proche de la voiture (suivi pas à pas). */
   let cursor = nearestSample(chassis.translation(), 0, track.samples.length);
-  let kerbWheels = 0;
   let grassWheels = 0;
   /** Où la voiture frotte une bordure (null : nulle part), et si elle est en l'air. */
   let scrapePoint: V3 | null = null;
@@ -543,13 +539,11 @@ function buildSimulation(track: Track): Simulation {
     return ((pt.x - p.x) * l.x + (pt.z - p.z) * l.z) / Math.max(0.3, Math.cos(p.bank));
   }
 
-  /** Bordures et vibreurs : où est la voiture dans le repère de la piste, et que fait-elle. */
+  /** Où est la voiture dans le repère de la piste (herbe). */
   function trackContext(t: V3) {
     cursor = nearestSample(t, cursor - 8, cursor + 9);
     const hw = track.width / 2;
-    // Vibreurs (bande du bord de route, dans un virage) et herbe (hors piste, ou sous une
-    // portion surélevée) : roues au sol qui y sont
-    kerbWheels = 0;
+    // Herbe (hors piste, ou sous une portion surélevée) : roues au sol qui y sont
     grassWheels = 0;
     const sample = track.samples[cursor];
     for (let i = 0; i < 4; i++) {
@@ -557,7 +551,6 @@ function buildSimulation(track: Track): Simulation {
       const cp = vehicle.wheelContactPoint(i);
       if (!cp) continue;
       const lat = Math.abs(lateralOf(cp));
-      if (sample.curved && lat > hw - KERB_WIDTH && lat <= hw + 0.05) kerbWheels++;
       if (track.bordered && (lat > hw + BORDER_WIDTH || cp.y < sample.y - lat * Math.abs(Math.sin(sample.bank)) - 1.5)) grassWheels++;
     }
   }
@@ -769,8 +762,6 @@ function buildSimulation(track: Track): Simulation {
       if (drifting) decel += T.driftDrag * (1 - Math.cos(slip));
       // Frottement contre une bordure : on perd un peu de vitesse, sans être arrêté
       if (onBorder) decel += T.borderScrape;
-      // Vibreur : chaque roue dessus freine d'un quart de `kerbDecel`
-      if (kerbWheels > 0) decel += (T.kerbDecel * kerbWheels) / 4;
       // Herbe : un peu de frottement en plus
       if (grassWheels > 0) decel += (T.grassDrag * grassWheels) / 4;
 
@@ -932,7 +923,7 @@ function buildSimulation(track: Track): Simulation {
   }
 
   function telemetry(): Telemetry {
-    return { speedKmh: speedKmh(), boost: boostTimer, drifting, slipDeg: (slip * 180) / Math.PI, gear, kerbWheels, grassWheels, scrapePoint, airborne };
+    return { speedKmh: speedKmh(), boost: boostTimer, drifting, slipDeg: (slip * 180) / Math.PI, gear, grassWheels, scrapePoint, airborne };
   }
 
   function respawn(pose: Pose, speed: number) {

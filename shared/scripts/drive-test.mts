@@ -9,7 +9,7 @@
  *  4. Col des Lacets : relief, virages relevés, saut et pont.
  */
 import { createPhysics, type CarInput, type Physics } from "../src/physics.ts";
-import { BORDER_WIDTH, KERB_WIDTH, createLacetsTrack, createTestTrack, forwardOf, lateralPoint, leftOf, type Track } from "../src/track.ts";
+import { BORDER_WIDTH, createLacetsTrack, createTestTrack, forwardOf, lateralPoint, leftOf, type Track } from "../src/track.ts";
 import { resetTuning, tuning } from "../src/tuning.ts";
 import { RunTimer, formatTime, gateCrossing } from "../src/timing.ts";
 import { ReplayPlayer, ReplayRecorder, isReplay, quantizeInput, type Replay } from "../src/replay.ts";
@@ -377,7 +377,7 @@ section("Bordures, vibreurs et pentes");
   const headOn = await towardBorder(200, 80, 120);
   check("de face : mur, on ne reste pas à cheval sur la bordure", headOn.lat < track.width / 2);
 
-  // Vibreur : même départ dans un virage, sur le vibreur ou au milieu de la route
+  // Plus de vibreurs : le bord de la route, dans un virage, ne ralentit pas plus que le milieu
   const ci = track.samples.findIndex((q, i) => i > 10 && q.curved && track.samples[i + 15]?.curved);
   async function coastFrom(lateral: number) {
     const p = await createPhysics(track);
@@ -386,18 +386,14 @@ section("Bordures, vibreurs et pentes");
     p.respawn({ ...q, x: at.x, y: at.y, z: at.z }, 150 / 3.6);
     for (let i = 0; i < 18; i++) p.step({ throttle: 0, brake: 0, steer: 0 }); // posée
     const v0 = p.speedKmh();
-    let kerb = 0;
-    for (let i = 0; i < 20; i++) {
-      p.step({ throttle: 0, brake: 0, steer: 0 });
-      kerb = Math.max(kerb, p.telemetry().kerbWheels);
-    }
+    for (let i = 0; i < 20; i++) p.step({ throttle: 0, brake: 0, steer: 0 });
     const lost = v0 - p.speedKmh();
     p.dispose();
-    return { lost, kerb };
+    return lost;
   }
-  const onKerb = await coastFrom(track.width / 2 - KERB_WIDTH / 2 - 0.3);
-  const middle = await coastFrom(0);
-  check("le vibreur ralentit", onKerb.lost - middle.lost > 4 && onKerb.kerb > 0, `(${(onKerb.lost - middle.lost).toFixed(1)} km/h de plus perdus en 1/3 s)`);
+  const edgeLoss = await coastFrom(track.width / 2 - 1.5); // là où était le vibreur, sans toucher la bordure
+  const middleLoss = await coastFrom(0);
+  check("pas de ralentisseur au bord de la route", Math.abs(edgeLoss - middleLoss) < 1, `(${(edgeLoss - middleLoss).toFixed(1)} km/h d'écart en 1/3 s)`);
 
   // Montée : presque pas plus de perte qu'à plat (Col des Lacets, ligne droite qui monte)
   const lac = createLacetsTrack();

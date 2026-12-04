@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { Physics } from "@time-trial/shared/physics";
 import { GROUND_UNDER_ELEVATED } from "@time-trial/shared/physics";
 import type { Gate, Obstacle, Sample, Track } from "@time-trial/shared/track";
-import { BORDER_PROFILE, BORDER_WIDTH, KERB_WIDTH, lateralPoint, ribbon, roadNormal } from "@time-trial/shared/track";
+import { BORDER_PROFILE, BORDER_WIDTH, lateralPoint, ribbon, roadNormal } from "@time-trial/shared/track";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { DECOR, GAME, LIGHT } from "./art";
 
@@ -177,25 +177,9 @@ export class TrackView {
     );
     this.group.add(dash);
 
-    // Vibreurs rouge/crème dans les virages
+    // Couleurs des bordures (rouge/crème par blocs dans les virages)
     const red = new THREE.Color(GAME.kerbRed);
     const white = new THREE.Color(GAME.kerbCream);
-    const kerbMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 });
-    for (const side of [1, -1]) {
-      const kerb = new THREE.Mesh(
-        strip(
-          samples,
-          side * hw,
-          side * (hw - KERB_WIDTH),
-          0.05,
-          (i) => samples[i + 1].curved,
-          (i) => (Math.floor(samples[i].s / KERB_BLOCK) % 2 === 0 ? red : white),
-        ),
-        kerbMat,
-      );
-      kerb.receiveShadow = true;
-      this.group.add(kerb);
-    }
 
     // Ligne de départ en damier
     const checker = canvasTexture(256, 32, (ctx) => {
