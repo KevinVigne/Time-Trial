@@ -9,7 +9,7 @@
  *  4. Col des Lacets : relief, virages relevés, saut et pont.
  */
 import { createPhysics, type CarInput, type Physics } from "../src/physics.ts";
-import { BORDER_WIDTH, KERB_WIDTH, createLacetsTrack, createTestTrack, forwardOf, lateralPoint, leftOf, type Track } from "../src/track.ts";
+import { BORDER_WIDTH, createLacetsTrack, createTestTrack, forwardOf, lateralPoint, leftOf, type Track } from "../src/track.ts";
 import { resetTuning, tuning } from "../src/tuning.ts";
 import { RunTimer, formatTime, gateCrossing } from "../src/timing.ts";
 import { ReplayPlayer, ReplayRecorder, isReplay, quantizeInput, type Replay } from "../src/replay.ts";
@@ -268,19 +268,32 @@ section("Bordures, vibreurs et pentes");
     const yaw = sp.yaw + (deg * Math.PI) / 180;
     p.respawn({ ...sp, yaw, x: sp.x + Math.sin(sp.yaw) * 40, z: sp.z + Math.cos(sp.yaw) * 40 }, kmh / 3.6);
     const l = leftOf(sp.yaw);
-    for (let i = 0; i < frames; i++) p.step(GO);
-    const t = p.chassis.translation();
-    const r = { lat: Math.abs((t.x - sp.x) * l.x + (t.z - sp.z) * l.z), kmh: p.speedKmh() };
+    let lat = 0; // écart latéral le plus grand atteint
+    for (let i = 0; i < frames; i++) {
+      p.step(GO);
+      const t = p.chassis.translation();
+      lat = Math.max(lat, Math.abs((t.x - sp.x) * l.x + (t.z - sp.z) * l.z));
+    }
+    const r = { lat, kmh: p.speedKmh() };
     p.dispose();
     return r;
   }
   const edge = track.width / 2 + BORDER_WIDTH; // extérieur de la bordure
   const graze = await towardBorder(200, 8);
   check("frôler une bordure : on glisse le long, presque sans perte", graze.lat < edge && graze.kmh > 225, `(${graze.kmh.toFixed(0)} km/h)`);
-  const slowHit = await towardBorder(120, 40);
-  check("trop lent pour franchir : la bordure reste un mur", slowHit.lat < edge);
-  const jump = await towardBorder(250, 45);
-  check("vite et de biais : on passe par-dessus la bordure", jump.lat > edge + 3, `(${(jump.lat - edge).toFixed(0)} m au-delà)`);
+  // Les bordures sont toujours solides : on s'y appuie, on ne passe jamais par-dessus
+  let crossed = 0;
+  let tries = 0;
+  for (const kmh of [150, 250, 350]) {
+    for (const deg of [10, 25, 45, 70]) {
+      for (const sign of [1, -1]) {
+        const hit = await towardBorder(kmh, deg * sign, 90);
+        tries++;
+        if (hit.lat > edge) crossed++;
+      }
+    }
+  }
+  check("les bordures tiennent, même tapées vite et de biais", crossed === 0, `(${crossed}/${tries} traversées, jusqu'à 350 km/h et 70°)`);
   {
     // Hors piste : le décor est solide, et on revient sur la piste par-dessus la bordure
     const relief = createRelief(track);
@@ -301,7 +314,7 @@ section("Bordures, vibreurs et pentes");
     }
     check("hors piste, les collines sont solides", maxY > 5 && under === 0, `(montée jusqu'à ${maxY.toFixed(1)} m)`);
     p.dispose();
-    for (const [kmh, ok] of [[220, true], [120, false]] as const) {
+    for (const kmh of [120, 250]) {
       const q = await createPhysics(track);
       const from = start(16);
       q.respawn({ ...sp, x: from.x, y: 0, z: from.z, yaw: sp.yaw - (40 * Math.PI) / 180 }, kmh / 3.6);
@@ -311,10 +324,7 @@ section("Bordures, vibreurs et pentes");
         const t = q.chassis.translation();
         minLat = Math.min(minLat, Math.abs((t.x - sp.x) * l.x + (t.z - sp.z) * l.z));
       }
-      check(
-        ok ? "depuis l'herbe, vite et de biais : retour sur la piste par-dessus la bordure" : "depuis l'herbe, trop lent : la bordure arrête la voiture",
-        ok ? minLat < track.width / 2 : minLat > track.width / 2 + BORDER_WIDTH,
-      );
+      check(`depuis l'herbe à ${kmh} km/h : la bordure arrête la voiture`, minLat > track.width / 2 + BORDER_WIDTH);
       q.dispose();
     }
   }
@@ -367,7 +377,7 @@ section("Bordures, vibreurs et pentes");
   const headOn = await towardBorder(200, 80, 120);
   check("de face : mur, on ne reste pas à cheval sur la bordure", headOn.lat < track.width / 2);
 
-  // Vibreur : même départ dans un virage, sur le vibreur ou au milieu de la route
+  // Plus de vibreurs : le bord de la route, dans un virage, ne ralentit pas plus que le milieu
   const ci = track.samples.findIndex((q, i) => i > 10 && q.curved && track.samples[i + 15]?.curved);
   async function coastFrom(lateral: number) {
     const p = await createPhysics(track);
@@ -376,18 +386,14 @@ section("Bordures, vibreurs et pentes");
     p.respawn({ ...q, x: at.x, y: at.y, z: at.z }, 150 / 3.6);
     for (let i = 0; i < 18; i++) p.step({ throttle: 0, brake: 0, steer: 0 }); // posée
     const v0 = p.speedKmh();
-    let kerb = 0;
-    for (let i = 0; i < 20; i++) {
-      p.step({ throttle: 0, brake: 0, steer: 0 });
-      kerb = Math.max(kerb, p.telemetry().kerbWheels);
-    }
+    for (let i = 0; i < 20; i++) p.step({ throttle: 0, brake: 0, steer: 0 });
     const lost = v0 - p.speedKmh();
     p.dispose();
-    return { lost, kerb };
+    return lost;
   }
-  const onKerb = await coastFrom(track.width / 2 - KERB_WIDTH / 2 - 0.3);
-  const middle = await coastFrom(0);
-  check("le vibreur ralentit", onKerb.lost - middle.lost > 4 && onKerb.kerb > 0, `(${(onKerb.lost - middle.lost).toFixed(1)} km/h de plus perdus en 1/3 s)`);
+  const edgeLoss = await coastFrom(track.width / 2 - 1.5); // là où était le vibreur, sans toucher la bordure
+  const middleLoss = await coastFrom(0);
+  check("pas de ralentisseur au bord de la route", Math.abs(edgeLoss - middleLoss) < 1, `(${(edgeLoss - middleLoss).toFixed(1)} km/h d'écart en 1/3 s)`);
 
   // Montée : presque pas plus de perte qu'à plat (Col des Lacets, ligne droite qui monte)
   const lac = createLacetsTrack();

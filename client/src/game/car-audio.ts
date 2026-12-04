@@ -47,8 +47,6 @@ interface Nodes {
   tyreGain: GainNode;
   windFilter: BiquadFilterNode;
   windGain: GainNode;
-  kerbOsc: OscillatorNode;
-  kerbGain: GainNode;
   scrapeFilter: BiquadFilterNode;
   scrapeGain: GainNode;
   grassGain: GainNode;
@@ -184,17 +182,6 @@ export class CarAudio {
     windGain.gain.value = 0;
     loopNoise().connect(windFilter).connect(windGain).connect(master);
 
-    // Vibreur : grondement grave, au rythme des blocs rouges et crème qui défilent
-    const kerbOsc = ctx.createOscillator();
-    kerbOsc.type = "square";
-    kerbOsc.frequency.value = 20;
-    const kerbFilter = ctx.createBiquadFilter();
-    kerbFilter.type = "lowpass";
-    kerbFilter.frequency.value = 220;
-    const kerbGain = ctx.createGain();
-    kerbGain.gain.value = 0;
-    kerbOsc.connect(kerbFilter).connect(kerbGain).connect(master);
-    kerbOsc.start();
 
     // Frottement contre une bordure : bruit aigu et métallique (deux bandes résonantes)
     const scrapeFilter = ctx.createBiquadFilter();
@@ -228,8 +215,6 @@ export class CarAudio {
       tyreGain,
       windFilter,
       windGain,
-      kerbOsc,
-      kerbGain,
       scrapeFilter,
       scrapeGain,
       grassGain,
@@ -268,11 +253,6 @@ export class CarAudio {
     if (input.brake > 0 && input.throttle === 0 && kmh > 30 && slip < 90) screech = Math.max(screech, 0.45);
     n.tyreGain.gain.setTargetAtTime(screech * 0.22, now, 0.04);
     n.tyreFilter.frequency.setTargetAtTime(1400 + 900 * Math.min(1, kmh / 300) + 300 * Math.sin(now * 23), now, 0.03);
-
-    // Vibreur : plus de roues dessus, plus fort ; la fréquence suit la vitesse
-    const onKerb = kmh > 10 ? tel.kerbWheels / 4 : 0;
-    n.kerbGain.gain.setTargetAtTime(onKerb * 0.35, now, 0.03);
-    n.kerbOsc.frequency.setTargetAtTime(Math.max(8, kmh / 3.6 / 1.5), now, 0.05);
 
     // Frottement contre une bordure
     const scraping = tel.scrapePoint && kmh > 20 ? Math.min(1, kmh / 250) : 0;
