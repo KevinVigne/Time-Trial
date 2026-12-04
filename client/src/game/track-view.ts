@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import type { Physics } from "@time-trial/shared/physics";
+import { GROUND_UNDER_ELEVATED } from "@time-trial/shared/physics";
 import type { Gate, Obstacle, Sample, Track } from "@time-trial/shared/track";
-import { leftOf } from "@time-trial/shared/track";
+import { lateralPoint } from "@time-trial/shared/track";
 import { DECOR, GAME, LIGHT } from "./art";
 
 const css = (hex: number) => `#${hex.toString(16).padStart(6, "0")}`;
@@ -24,9 +25,10 @@ function strip(
 ): THREE.BufferGeometry {
   const pos: number[] = [];
   const col: number[] = [];
+  // Point de la surface (pente et dévers compris), relevé de `y` pour passer au-dessus
   const point = (s: Sample, lat: number) => {
-    const l = leftOf(s.yaw);
-    return [s.x + l.x * lat, y, s.z + l.z * lat];
+    const p = lateralPoint(s, lat);
+    return [p.x, p.y + y, p.z];
   };
   for (let i = 0; i < samples.length - 1; i++) {
     if (!filter(i)) continue;
@@ -47,6 +49,39 @@ function strip(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   if (color) geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Rectangle posé sur la route (boost, bande de checkpoint) : il épouse la pente et le
+ * dévers. Centré en `s` le long de la piste et en `lateral` en travers ; UV de 0 à 1.
+ */
+function surfacePatch(track: Track, s: number, halfLength: number, lateral: number, halfWidth: number, lift: number) {
+  const steps = Math.max(2, Math.ceil(halfLength));
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const index: number[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const along = s - halfLength + 2 * halfLength * t;
+    for (const [k, side] of [
+      [0, 1],
+      [1, -1],
+    ] as const) {
+      const p = track.poseAt(along, lateral + side * halfWidth);
+      pos.push(p.x, p.y + lift, p.z);
+      uv.push(k, 1 - t); // le haut de la texture vers l'arrière : les chevrons pointent vers l'avant
+    }
+    if (i < steps) {
+      const a = i * 2;
+      index.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); // face vers le haut
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(index);
   geo.computeVertexNormals();
   return geo;
 }
@@ -99,8 +134,11 @@ export class TrackView {
   private checkpointMaterials: THREE.Material[][] = [];
   private checkpointsPassed = -1;
 
+  private track: Track;
+
   constructor(track: Track, physics: Physics) {
     this.physics = physics;
+    this.track = track;
     const { samples, width } = track;
     const hw = width / 2;
 
@@ -157,7 +195,7 @@ export class TrackView {
     const startGeo = new THREE.PlaneGeometry(width, width / 8);
     startGeo.rotateX(-Math.PI / 2);
     const start = new THREE.Mesh(startGeo, new THREE.MeshStandardMaterial({ map: checker, roughness: 0.8 }));
-    start.position.set(track.finishLine.x, 0.045, track.finishLine.z);
+    start.position.set(track.finishLine.x, track.finishLine.y + 0.045, track.finishLine.z);
     start.rotation.y = track.finishLine.yaw;
     start.receiveShadow = true;
     this.group.add(start);
@@ -174,12 +212,11 @@ export class TrackView {
     );
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
-    const up = new THREE.Vector3(0, 1, 0);
     const concrete = new THREE.Color(DECOR.concrete);
     track.walls.forEach((w, i) => {
-      q.setFromAxisAngle(up, w.yaw);
+      q.set(w.q.x, w.q.y, w.q.z, w.q.w); // pente et dévers compris
       m.compose(
-        new THREE.Vector3(w.x, track.wallHeight / 2, w.z),
+        new THREE.Vector3(w.x, w.y, w.z),
         q,
         new THREE.Vector3(track.wallThickness, track.wallHeight, w.halfLength * 2),
       );
@@ -189,6 +226,9 @@ export class TrackView {
     wallMesh.castShadow = true;
     wallMesh.receiveShadow = true;
     this.group.add(wallMesh);
+
+    // Parties surélevées : tablier sous la route et piliers jusqu'au sol
+    if (track.elevated) this.addSupports(track);
 
     // Boosts : chevrons jaune signal qui défilent vers l'avant
     this.boostTexture = canvasTexture(64, 64, (ctx) => {
@@ -207,12 +247,8 @@ export class TrackView {
     // Sans tone mapping : un signal garde exactement sa couleur, même en plein soleil.
     const boostMat = new THREE.MeshBasicMaterial({ map: this.boostTexture, toneMapped: false });
     for (const p of track.boostPads) {
-      const geo = new THREE.PlaneGeometry(p.halfWidth * 2, p.halfLength * 2);
-      geo.rotateX(-Math.PI / 2);
       this.boostTexture.repeat.set(1, p.halfLength / p.halfWidth);
-      const pad = new THREE.Mesh(geo, boostMat);
-      pad.position.set(p.x, 0.06, p.z);
-      pad.rotation.y = p.yaw;
+      const pad = new THREE.Mesh(surfacePatch(track, p.s, p.halfLength, p.lateral, p.halfWidth, 0.06), boostMat);
       this.group.add(pad);
     }
 
@@ -242,6 +278,69 @@ export class TrackView {
     this.update(0);
   }
 
+  /**
+   * Sous la route : un tablier (flancs et dessous, 0,8 m d'épaisseur) et des piliers tous
+   * les 14 m là où elle passe au-dessus du sol. Pas de pilier qui traverserait une portion
+   * de route plus basse (sous un pont, la route du dessous reste dégagée).
+   */
+  private addSupports(track: Track) {
+    const { samples } = track;
+    const half = track.width / 2 + track.wallThickness;
+    const ground = GROUND_UNDER_ELEVATED;
+    const deckMat = new THREE.MeshStandardMaterial({ color: DECOR.concrete, roughness: 0.85 });
+    const pos: number[] = [];
+    const quad = (a: number[], b: number[], c: number[], d: number[]) => pos.push(...a, ...b, ...c, ...c, ...b, ...d);
+    const at = (p: Sample, lat: number, dy: number) => {
+      const v = lateralPoint(p, lat);
+      return [v.x, v.y + dy, v.z];
+    };
+    const DECK = 0.8;
+    for (let i = 0; i < samples.length - 1; i++) {
+      const a = samples[i];
+      const b = samples[i + 1];
+      if (Math.min(a.y, b.y) - ground < 0.5) continue;
+      // Flancs extérieurs, sous les murs
+      quad(at(a, half, 0), at(b, half, 0), at(a, half, -DECK), at(b, half, -DECK));
+      quad(at(b, -half, 0), at(a, -half, 0), at(b, -half, -DECK), at(a, -half, -DECK));
+      // Dessous
+      quad(at(a, half, -DECK), at(b, half, -DECK), at(a, -half, -DECK), at(b, -half, -DECK));
+    }
+    const deckGeo = new THREE.BufferGeometry();
+    deckGeo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    deckGeo.computeVertexNormals();
+    const deck = new THREE.Mesh(deckGeo, new THREE.MeshStandardMaterial({ color: DECOR.concrete, roughness: 0.85, side: THREE.DoubleSide }));
+    deck.castShadow = true;
+    deck.receiveShadow = true;
+    this.group.add(deck);
+
+    // Piliers
+    const pillars: THREE.Matrix4[] = [];
+    const blocked = (p: Sample) =>
+      samples.some(
+        (o) => Math.abs(o.s - p.s) > 30 && o.y < p.y - 2 && Math.hypot(o.x - p.x, o.z - p.z) < half + 3,
+      );
+    for (let i = 0; i < samples.length; i += 7) {
+      const p = samples[i];
+      const bottom = p.y - DECK;
+      if (bottom - ground < 1 || blocked(p)) continue;
+      const h = bottom - ground;
+      pillars.push(
+        new THREE.Matrix4().compose(
+          new THREE.Vector3(p.x, ground + h / 2, p.z),
+          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.yaw),
+          new THREE.Vector3(2.2, h, 1.6),
+        ),
+      );
+    }
+    if (pillars.length) {
+      const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), deckMat, pillars.length);
+      pillars.forEach((m, i) => mesh.setMatrixAt(i, m));
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+    }
+  }
+
   /** Une porte de checkpoint : bande au sol et arche, pour la repérer de loin. */
   private addCheckpoint(gate: Gate) {
     const bandMat = new THREE.MeshBasicMaterial({
@@ -258,17 +357,13 @@ export class TrackView {
       emissiveIntensity: LIGHT.signalGlow, // vif même à l'ombre
     });
 
-    const bandGeo = new THREE.PlaneGeometry(gate.halfWidth * 2, 2);
-    bandGeo.rotateX(-Math.PI / 2);
-    const band = new THREE.Mesh(bandGeo, bandMat);
-    band.position.set(gate.x, 0.055, gate.z);
-    band.rotation.y = gate.yaw;
+    const band = new THREE.Mesh(surfacePatch(this.track, gate.s, 1, 0, gate.halfWidth, 0.055), bandMat);
     this.group.add(band);
 
-    // Arche : deux montants et une traverse.
+    // Arche : deux montants et une traverse, inclinée avec le dévers.
     const arch = new THREE.Group();
-    arch.position.set(gate.x, 0, gate.z);
-    arch.rotation.y = gate.yaw;
+    arch.position.set(gate.x, gate.y, gate.z);
+    arch.rotation.set(0, gate.yaw, -gate.bank, "YXZ");
     const postGeo = new THREE.BoxGeometry(0.5, GATE_HEIGHT, 0.5);
     for (const side of [1, -1]) {
       const post = new THREE.Mesh(postGeo, frameMat);
@@ -305,8 +400,8 @@ export class TrackView {
   private addFinishArch(gate: Gate, checker: THREE.Texture) {
     const concrete = new THREE.MeshStandardMaterial({ color: DECOR.concrete, roughness: 0.8 });
     const arch = new THREE.Group();
-    arch.position.set(gate.x, 0, gate.z);
-    arch.rotation.y = gate.yaw;
+    arch.position.set(gate.x, gate.y, gate.z);
+    arch.rotation.set(0, gate.yaw, -gate.bank, "YXZ");
     const span = gate.halfWidth * 2;
     for (const side of [1, -1]) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.8, FINISH_HEIGHT, 0.8), concrete);

@@ -6,9 +6,10 @@
  *  3. Rejeu : rejouer les commandes d'un tour redonne exactement le même tour, y compris
  *     dans les conditions réelles (tentative ratée, R, attente sur la ligne). C'est la
  *     condition du fantôme et de la validation des temps par le serveur.
+ *  4. Col des Lacets : relief, virages relevés, saut et pont.
  */
 import { createPhysics, type CarInput, type Physics } from "../src/physics.ts";
-import { createTestTrack, forwardOf, leftOf, type Track } from "../src/track.ts";
+import { createLacetsTrack, createTestTrack, forwardOf, leftOf, type Track } from "../src/track.ts";
 import { resetTuning, tuning } from "../src/tuning.ts";
 import { RunTimer, formatTime, gateCrossing } from "../src/timing.ts";
 import { ReplayPlayer, ReplayRecorder, isReplay, quantizeInput, type Replay } from "../src/replay.ts";
@@ -171,7 +172,7 @@ function driveLine(skipAfter = Infinity, skip = 0) {
   while (dist < track.length * 1.02 && timer.state.phase !== "finished") {
     dist += SPEED / 60;
     const pose = track.poseAt(dist > skipAfter ? dist + skip : dist);
-    timer.step(GO, pose.x, pose.z);
+    timer.step(GO, pose.x, pose.z, pose.y);
   }
   return timer.state;
 }
@@ -256,6 +257,32 @@ check(
 // L'empreinte des règles suit les réglages par défaut.
 const v1 = physicsVersion(createTestTrack());
 check("empreinte stable", v1 === physicsVersion(createTestTrack()), `(${v1})`);
+
+section("Col des Lacets : relief, virages relevés, saut, pont");
+const lacets = createLacetsTrack();
+check("circuit fermé et en relief", lacets.elevated && Math.max(...lacets.samples.map((p) => p.y)) > 20, `(${lacets.length.toFixed(0)} m)`);
+{
+  // La voiture tient sur la route surélevée (pas de chute à travers la surface)
+  const p = await createPhysics(lacets);
+  const top = lacets.poseAt(640); // sur la crête, en ligne droite
+  p.chassis.setTranslation({ x: top.x, y: top.y + 1.2, z: top.z }, true);
+  for (let i = 0; i < 90; i++) p.step({ throttle: 0, brake: 0, steer: 0 });
+  // Hauteur au-dessus de la route, là où la voiture se trouve (elle a pu rouler dans la pente)
+  const c = p.chassis.translation();
+  const under = lacets.samples.reduce((a, b) => ((b.x - c.x) ** 2 + (b.z - c.z) ** 2 < (a.x - c.x) ** 2 + (a.z - c.z) ** 2 ? b : a));
+  const above = c.y - under.y;
+  check("la route surélevée porte la voiture", above > 0.3 && above < 1.2, `(route ${under.y.toFixed(1)} m, voiture ${above.toFixed(2)} m au-dessus)`);
+  p.dispose();
+}
+// Sous le pont, la porte de l'étage du dessus ne compte pas
+{
+  const gate = lacets.checkpoints[2];
+  check("porte ignorée 12 m plus haut ou plus bas", gateCrossing(gate, gate.x - 1, gate.z - 1, gate.x + 1, gate.z + 1, gate.y + 12) === null);
+}
+const lacetsLap = await playLapOn(lacets, { slug: "col-des-lacets" });
+check("le pilote automatique boucle le Col des Lacets", lacetsLap.state.phase === "finished", `(${formatTime(lacetsLap.state.lastRunMs ?? null)})`);
+const lapSim = await simulateRun(lacets, lacetsLap.replay);
+check("rejeu exact sur le Col des Lacets", lapSim.finished && lapSim.timeMs === lacetsLap.state.lastRunMs, `(${formatTime(lapSim.timeMs)})`);
 
 console.log(failures ? `\n${failures} échec(s)` : "\nTout est OK");
 process.exit(failures ? 1 : 0);

@@ -9,7 +9,7 @@ import { STEP, createPhysics } from "@time-trial/shared/physics";
 import { ReplayRecorder, quantizeInput, type Replay } from "@time-trial/shared/replay";
 import { stepRun } from "@time-trial/shared/simulate";
 import { RunTimer, formatDelta, formatTime } from "@time-trial/shared/timing";
-import { DEFAULT_TRACK, getTrackInfo } from "@time-trial/shared/tracks";
+import { DEFAULT_TRACK, TRACKS, getTrackInfo } from "@time-trial/shared/tracks";
 import { changedTuning } from "@time-trial/shared/tuning";
 import { physicsVersion } from "@time-trial/shared/version";
 import { loadBest, loadLast, saveBest, saveLast, type BestRun, type LastRun } from "./game/best-run";
@@ -25,13 +25,30 @@ import { KeyBindings, keyName, loadKeyboardLayout } from "./game/keybindings";
 import { SkidMarks } from "./game/skid-marks";
 import { TrackView } from "./game/track-view";
 import { createTuningPanel } from "./game/tuning-panel";
+import { MainMenu } from "./ui/main-menu";
 import { OptionsMenu } from "./ui/options-menu";
 import { Api, ApiError, loadSession, saveSession, type RunResult, type Session } from "./online/api";
 import { choosePseudo } from "./online/pseudo-dialog";
 import { Hud, type SplitKind } from "./ui/hud";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
-const TRACK_SLUG = DEFAULT_TRACK;
+/** Circuit choisi au menu d'accueil (mémorisé), ou passé dans l'adresse : ?piste=col-des-lacets */
+const TRACK_KEY = "time-trial:track";
+/** Posé juste avant de recharger la page sur une autre carte : on entre directement en course. */
+const SKIP_HOME_KEY = "time-trial:skip-home";
+function chosenTrack(): string {
+  let saved: string | null = null;
+  try {
+    saved = localStorage.getItem(TRACK_KEY);
+  } catch {
+    /* stockage indisponible */
+  }
+  for (const slug of [new URLSearchParams(location.search).get("piste"), saved]) {
+    if (slug && getTrackInfo(slug)) return slug;
+  }
+  return DEFAULT_TRACK;
+}
+const TRACK_SLUG = chosenTrack();
 
 const hud = new Hud(document.getElementById("hud") as HTMLDivElement);
 
@@ -106,13 +123,13 @@ async function main() {
   };
   // Les raccourcis du jeu sont ignorés pendant la pause (menu d'options ouvert)
   input.onReset = () => {
-    if (!menu.isOpen) restart();
+    if (!menu.isOpen && !home.isOpen) restart();
   };
   input.onToggleGhost = () => {
-    if (director && !menu.isOpen) director.visible = !director.visible;
+    if (director && !menu.isOpen && !home.isOpen) director.visible = !director.visible;
   };
   input.onDigit = (digit) => {
-    if (timer.state.phase === "ready" && !menu.isOpen) director?.selectDigit(digit);
+    if (timer.state.phase === "ready" && !menu.isOpen && !home.isOpen) director?.selectDigit(digit);
   };
   const askPseudo = async () => {
     const chosen = await choosePseudo(api);
@@ -124,10 +141,10 @@ async function main() {
     }
   };
   input.onChoosePseudo = () => {
-    if (!menu.isOpen) void askPseudo();
+    if (!menu.isOpen && !home.isOpen) void askPseudo();
   };
   input.onToggleTuning = () => {
-    if (!menu.isOpen) tuningPanel.toggle(); // sans effet si le joueur n'est pas admin
+    if (!menu.isOpen && !home.isOpen) tuningPanel.toggle(); // sans effet si le joueur n'est pas admin
   };
 
   /** Rôle d'administrateur, confirmé par le serveur : réglages de conduite et hitbox. */
@@ -145,9 +162,31 @@ async function main() {
   bindings.onChange(keysHint);
   keysHint();
 
+  // Pause : menu d'accueil ou options ouverts (aucun pas de physique, son coupé)
   let paused = false;
+  const updatePause = () => {
+    paused = home.isOpen || menu.isOpen;
+    input.clear();
+    audio.setPaused(paused);
+  };
+  const carActions = {
+    models: CAR_MODELS,
+    model: () => carModel,
+    setModel: (model: (typeof CAR_MODELS)[number]) => {
+      carModel = model;
+      saveCarModel(model);
+      void car.loadModel(model);
+    },
+    skin: () => skin,
+    setSkin: (next: typeof skin) => {
+      skin = next;
+      saveSkin(next);
+      car.setSkin(next);
+    },
+  };
   const menu = new OptionsMenu({
     restart,
+    home: () => home.open(),
     choosePseudo: () => void askPseudo(),
     tuning: tuningPanel,
     sound: {
@@ -174,32 +213,68 @@ async function main() {
       visible: () => hitboxView.group.visible,
       setVisible: (on) => (hitboxView.group.visible = on),
     },
-    car: {
-      models: CAR_MODELS,
-      model: () => carModel,
-      setModel: (model) => {
-        carModel = model;
-        saveCarModel(model);
-        void car.loadModel(model);
-      },
-      skin: () => skin,
-      setSkin: (next) => {
-        skin = next;
-        saveSkin(next);
-        car.setSkin(next);
-      },
-    },
+    car: carActions,
     bindings,
     onCapture: (capturing) => {
       input.enabled = !capturing;
       input.clear();
     },
+    onOpenChange: updatePause,
+  });
+
+  // Menu d'accueil : choix des cartes au centre, du véhicule à droite
+  const home = new MainMenu({
+    current: TRACK_SLUG,
+    tracks: Object.values(TRACKS).map((info) => {
+      const t = info.slug === TRACK_SLUG ? track : info.create();
+      return {
+        slug: info.slug,
+        name: info.name,
+        description: info.description,
+        track: t,
+        bestMs: loadBest(info.slug, physicsVersion(t))?.timeMs ?? null,
+      };
+    }),
+    play: (slug) => {
+      if (slug === TRACK_SLUG) {
+        home.close();
+        restart();
+        return;
+      }
+      // Autre circuit : on recharge la page dessus, directement en course
+      try {
+        localStorage.setItem(TRACK_KEY, slug);
+        sessionStorage.setItem(SKIP_HOME_KEY, "1");
+      } catch {
+        /* stockage indisponible : on passe par l'adresse */
+      }
+      location.href = `${location.pathname}?piste=${encodeURIComponent(slug)}`;
+    },
+    car: carActions,
+    onlineRecord: async (slug) => {
+      try {
+        const board = await api.leaderboard(slug, 1);
+        const top = board.entries[0];
+        return top ? { username: top.username, timeMs: top.timeMs } : null;
+      } catch {
+        return null;
+      }
+    },
     onOpenChange: (open) => {
-      paused = open;
-      input.clear();
-      audio.setPaused(open);
+      updatePause();
+      if (!open) camera.clearViewOffset();
     },
   });
+  // À l'arrivée sur le site : le menu. Pas après un choix de carte (la page vient d'être
+  // rechargée sur ce circuit) ni quand l'adresse désigne un circuit.
+  let skipHome = new URLSearchParams(location.search).has("piste");
+  try {
+    skipHome ||= sessionStorage.getItem(SKIP_HOME_KEY) === "1";
+    sessionStorage.removeItem(SKIP_HOME_KEY);
+  } catch {
+    /* ignoré */
+  }
+  if (!skipHome) home.open();
 
   // Au démarrage : on vérifie la session gardée, ou on propose un pseudo si le serveur répond.
   void (async () => {
@@ -306,6 +381,27 @@ async function main() {
     stage.follow(car.group.position);
   }
 
+  /**
+   * Caméra du menu d'accueil : elle tourne lentement autour de la voiture, cadrée dans la
+   * colonne de droite (au-dessus du sélecteur de véhicule) grâce à un décalage de l'image.
+   */
+  let homeAngle = 2.4;
+  function homeCamera(dt: number) {
+    homeAngle += dt * 0.3;
+    const c = car.group.position;
+    // Assez loin pour que la voiture tienne dans la colonne (360 px) en tournant
+    camera.position.set(c.x + Math.sin(homeAngle) * 12, c.y + 3.6, c.z + Math.cos(homeAngle) * 12);
+    camera.lookAt(c.x, c.y + 0.2, c.z);
+    camera.fov = 30;
+    const w = renderer.domElement.clientWidth;
+    const h = renderer.domElement.clientHeight;
+    // Écran large : voiture au centre de la colonne de droite (360 px), en haut
+    const shift = w > 900 ? w / 2 - (w - 24 - 180) : 0;
+    camera.setViewOffset(w, h, shift, h * 0.3, w, h);
+    camera.updateProjectionMatrix();
+    stage.follow(c);
+  }
+
   // --- Boucle : physique à pas fixe, rendu à la fréquence de l'écran ---
   let last = performance.now();
   let acc = 0;
@@ -372,7 +468,8 @@ async function main() {
     director?.update(run.phase === "ready");
     trackView.setCheckpointsPassed(run.checkpointsPassed);
     trackView.update(dt);
-    updateCamera(dt);
+    if (home.isOpen) homeCamera(dt);
+    else updateCamera(dt);
     renderer.render(scene, camera);
     hud.setRearSpeed(run.phase === "running" ? rearSpeedPosition() : null, physics.telemetry().speedKmh);
 

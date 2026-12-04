@@ -52,7 +52,10 @@ export function gateCrossing(
   prevZ: number,
   x: number,
   z: number,
+  /** Hauteur de la voiture : sur un circuit à étages, passer sous la porte ne compte pas. */
+  y: number = gate.y,
 ): number | null {
+  if (y < gate.y - 3 || y > gate.y + 7) return null;
   const a = gateCoords(gate, prevX, prevZ);
   const b = gateCoords(gate, x, z);
   if (!(a.ahead < 0 && b.ahead >= 0)) return null; // pas de passage vers l'avant
@@ -107,7 +110,7 @@ export class RunTimer {
    * Avance d'un pas de physique. À appeler juste après `physics.step()`, avec les
    * mêmes commandes et la nouvelle position de la voiture.
    */
-  step(input: CarInput, x: number, z: number) {
+  step(input: CarInput, x: number, z: number, y?: number) {
     const stepMs = STEP * 1000;
 
     // Départ arrêté : le chrono part à la première commande du joueur.
@@ -120,14 +123,14 @@ export class RunTimer {
 
       const next = this.track.checkpoints[this.passed];
       if (next) {
-        const t = gateCrossing(next, this.prevX, this.prevZ, x, z);
+        const t = gateCrossing(next, this.prevX, this.prevZ, x, z, y);
         if (t !== null) {
           this.splits.push(this.elapsedMs - stepMs * (1 - t));
           this.passed++;
         }
       } else {
         // Tous les checkpoints sont passés : la ligne d'arrivée termine le tour.
-        const t = gateCrossing(this.track.finishLine, this.prevX, this.prevZ, x, z);
+        const t = gateCrossing(this.track.finishLine, this.prevX, this.prevZ, x, z, y);
         if (t !== null) {
           this.elapsedMs -= stepMs * (1 - t);
           this.lastRunMs = this.elapsedMs;

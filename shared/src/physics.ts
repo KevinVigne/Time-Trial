@@ -1,5 +1,5 @@
 import RAPIER from "@dimforge/rapier3d-compat";
-import type { Obstacle, Track } from "./track";
+import { lateralPoint, type Obstacle, type Track } from "./track";
 import { tuning as T } from "./tuning";
 import { CENTER_OF_MASS, CHASSIS_INERTIA, CHASSIS_MASS, CHASSIS_REST_HEIGHT, HITBOXES, TIRE_HALF_WIDTH, WHEELS } from "./car-model";
 
@@ -67,6 +67,25 @@ function curve(table: readonly (readonly [number, number])[], x: number) {
     }
   }
   return table[table.length - 1][1];
+}
+
+type V3 = { x: number; y: number; z: number };
+const dot = (a: V3, b: V3) => a.x * b.x + a.y * b.y + a.z * b.z;
+const cross = (a: V3, b: V3): V3 => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
+/** Part du roulis et du tangage gardée à chaque pas au sol (le reste est amorti). */
+const ROLL_KEEP = 0.85;
+
+/** Applique la rotation d'un quaternion au vecteur (x, y, z). */
+function rotateByQuat(q: { x: number; y: number; z: number; w: number }, x: number, y: number, z: number): V3 {
+  // v' = v + 2w (u × v) + 2 u × (u × v), avec u = partie vectorielle de q
+  const cx = q.y * z - q.z * y;
+  const cy = q.z * x - q.x * z;
+  const cz = q.x * y - q.y * x;
+  return {
+    x: x + 2 * (q.w * cx + q.y * cz - q.z * cy),
+    y: y + 2 * (q.w * cy + q.z * cx - q.x * cz),
+    z: z + 2 * (q.w * cz + q.x * cy - q.y * cx),
+  };
 }
 
 /** Tourne un vecteur horizontal (x, z) d'un angle de lacet (> 0 = vers la gauche, +x). */
@@ -164,6 +183,12 @@ export async function createPhysics(track: Track): Promise<Physics> {
   };
 }
 
+/** Pièces basses de la hitbox, qui ne touchent pas le sol (voir la création de la hitbox). */
+const LOW_PARTS = new Set(["aileron avant", "nez", "aileron arrière"]);
+
+/** Hauteur du sol plat sous un circuit en relief (m). */
+export const GROUND_UNDER_ELEVATED = -3;
+
 // Groupes de collision : les roues de la hitbox ignorent le sol.
 const GROUND = 0x0001;
 const CAR = 0x0002;
@@ -177,9 +202,12 @@ function buildSimulation(track: Track): Simulation {
   world.timestep = STEP;
 
   // Sol : grand pavé fixe dont la face supérieure est à y = 0.
+  // Sur un circuit en relief, la route a sa propre surface partout : le sol est descendu
+  // sous le point le plus bas d'un virage relevé, sinon son arête dépasserait de la route.
+  const groundTop = track.elevated ? GROUND_UNDER_ELEVATED : 0;
   world.createCollider(
     RAPIER.ColliderDesc.cuboid(3000, 0.5, 3000)
-      .setTranslation(0, -0.5, 0)
+      .setTranslation(0, groundTop - 0.5, 0)
       .setFriction(1)
       .setCollisionGroups(groups(GROUND, ALL)),
   );
@@ -188,9 +216,38 @@ function buildSimulation(track: Track): Simulation {
   for (const w of track.walls) {
     world.createCollider(
       RAPIER.ColliderDesc.cuboid(track.wallThickness / 2, track.wallHeight / 2, w.halfLength)
-        .setTranslation(w.x, track.wallHeight / 2, w.z)
-        .setRotation(yawQuat(w.yaw))
+        .setTranslation(w.x, w.y, w.z)
+        .setRotation(w.q)
         .setFriction(0.2),
+    );
+  }
+
+  // Surface de la route, pour les circuits qui quittent le sol plat (montées, dévers, ponts).
+  // Elle déborde sous les murs ; le sol plat reste en dessous, pour les autres circuits.
+  if (track.elevated) {
+    const half = track.width / 2 + track.wallThickness;
+    const vertices: number[] = [];
+    for (const p of track.samples) {
+      for (const lat of [half, -half]) {
+        const v = lateralPoint(p, lat);
+        vertices.push(v.x, v.y, v.z);
+      }
+    }
+    const indices: number[] = [];
+    for (let i = 0; i < track.samples.length - 1; i++) {
+      const a = i * 2;
+      // Ordre des sommets : face tournée vers le haut. À l'envers, la physique repousserait
+      // vers le bas tout ce qui touche la route, à travers elle.
+      indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+    world.createCollider(
+      RAPIER.ColliderDesc.trimesh(
+        new Float32Array(vertices),
+        new Uint32Array(indices),
+        RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES, // pas d'accroc à la jonction de deux triangles
+      )
+        .setFriction(1)
+        .setCollisionGroups(groups(GROUND, ALL)),
     );
   }
 
@@ -212,7 +269,7 @@ function buildSimulation(track: Track): Simulation {
 
   // Châssis
   // À peine au-dessus de la hauteur de repos : la voiture se pose sans rebondir.
-  const spawn = { x: track.spawn.x, y: CHASSIS_REST_HEIGHT + 0.02, z: track.spawn.z };
+  const spawn = { x: track.spawn.x, y: track.spawn.y + CHASSIS_REST_HEIGHT + 0.02, z: track.spawn.z };
   const spawnRot = yawQuat(track.spawn.yaw);
   const chassis = world.createRigidBody(
     RAPIER.RigidBodyDesc.dynamic()
@@ -227,12 +284,17 @@ function buildSimulation(track: Track): Simulation {
   );
   // Hitbox de la carrosserie : plusieurs pavés qui suivent la forme de la F1
   for (const b of HITBOXES) {
+    // Ailerons et nez frôlent la route (entrée d'un virage relevé, bas d'une pente) : ils ne
+    // touchent que murs et obstacles. Sinon la détection de choc à haute vitesse (CCD)
+    // prendrait ce frôlement pour un impact et couperait net la vitesse. La coque, elle,
+    // touche la route (atterrissage d'un saut).
+    const touchesGround = !LOW_PARTS.has(b.name);
     world.createCollider(
       RAPIER.ColliderDesc.cuboid(b.hx, b.hy, b.hz)
         .setTranslation(b.x, b.y, b.z)
         .setDensity(0)
         .setFriction(0.1)
-        .setCollisionGroups(groups(CAR, ALL)),
+        .setCollisionGroups(groups(CAR, touchesGround ? ALL : ALL & ~GROUND)),
       chassis,
     );
   }
@@ -282,8 +344,8 @@ function buildSimulation(track: Track): Simulation {
   let yawRate = 0;
 
   function onBoostPad(x: number, y: number, z: number) {
-    if (y > 2.5) return false;
     for (const p of track.boostPads) {
+      if (Math.abs(y - p.y) > 2.5) continue; // pas sur un boost d'un autre étage
       const dx = x - p.x;
       const dz = z - p.z;
       const along = dx * Math.sin(p.yaw) + dz * Math.cos(p.yaw);
@@ -291,6 +353,23 @@ function buildSimulation(track: Track): Simulation {
       if (Math.abs(along) <= p.halfLength && Math.abs(across) <= p.halfWidth) return true;
     }
     return false;
+  }
+
+  /** Normale moyenne de la route sous les roues en contact (à défaut, « haut » de la voiture). */
+  function contactNormal(fallback: V3): V3 {
+    let x = 0;
+    let y = 0;
+    let z = 0;
+    for (let i = 0; i < 4; i++) {
+      if (!vehicle.wheelIsInContact(i)) continue;
+      const n = vehicle.wheelContactNormal(i);
+      if (!n) continue;
+      x += n.x;
+      y += n.y;
+      z += n.z;
+    }
+    const l = Math.hypot(x, y, z);
+    return l > 0 ? { x: x / l, y: y / l, z: z / l } : fallback;
   }
 
   /**
@@ -307,15 +386,22 @@ function buildSimulation(track: Track): Simulation {
     const q = chassis.rotation();
     const v = chassis.linvel();
     const w = chassis.angvel();
-    const carYaw = Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
-    const fx = Math.sin(carYaw);
-    const fz = Math.cos(carYaw);
-    let vx = v.x;
-    let vz = v.z;
+    // Repère de la voiture : tout se passe dans le plan de la route (pente et dévers
+    // compris), pas dans l'horizontale du monde. Sur le plat, c'est la même chose.
+    const fwd = rotateByQuat(q, 0, 0, 1);
+    const left = rotateByQuat(q, 1, 0, 0);
+    const up = rotateByQuat(q, 0, 1, 0);
+    const vUp = dot(v, up); // composante hors du plan (sauts, bosses), laissée à la physique
+    // Vitesse dans le plan : (vx = vers la gauche, vz = vers l'avant), comme un plan horizontal
+    let vx = dot(v, left);
+    let vz = dot(v, fwd);
     let speed = Math.hypot(vx, vz);
-    const fwdSpeed = vx * fx + vz * fz;
+    const fwdSpeed = vz;
     const kmh = Math.abs(fwdSpeed) * 3.6;
-    slip = speed > 2 ? wrapAngle(Math.atan2(vx, vz) - carYaw) : 0;
+    slip = speed > 2 ? Math.atan2(vx, vz) : 0;
+    const carYaw = 0; // dans le repère de la voiture, le nez est à 0
+    const fx = 0;
+    const fz = 1;
 
     let contacts = 0;
     for (let i = 0; i < 4; i++) if (vehicle.wheelIsInContact(i)) contacts++;
@@ -413,12 +499,42 @@ function buildSimulation(track: Track): Simulation {
           [vx, vz] = rotate(vx, vz, Math.max(-maxTurn, Math.min(maxTurn, toward)));
         }
       }
-      chassis.setLinvel({ x: vx, y: v.y, z: vz }, true);
-      chassis.setAngvel({ x: w.x, y: yawRate, z: w.z }, true);
+      // Retour au repère du monde ; lacet autour de l'axe « haut » de la voiture
+      chassis.setLinvel(
+        {
+          x: left.x * vx + fwd.x * vz + up.x * vUp,
+          y: left.y * vx + fwd.y * vz + up.y * vUp,
+          z: left.z * vx + fwd.z * vz + up.z * vUp,
+        },
+        true,
+      );
+      // Collée à la route, comme une voiture de Trackmania : le roulis et le tangage suivent
+      // la normale de la route sous les roues (sortie d'un virage relevé, haut d'une côte),
+      // et un appui qui croît avec la vitesse la plaque au sol.
+      const n = contactNormal(up);
+      const align = cross(up, n); // axe et sens pour amener « haut » sur la normale
+      const wUp = dot(w, up);
+      const perp = { x: w.x - up.x * wUp, y: w.y - up.y * wUp, z: w.z - up.z * wUp };
+      const k = T.roadAlign;
+      chassis.setAngvel(
+        {
+          x: perp.x * ROLL_KEEP + align.x * k + up.x * yawRate,
+          y: perp.y * ROLL_KEEP + align.y * k + up.y * yawRate,
+          z: perp.z * ROLL_KEEP + align.z * k + up.z * yawRate,
+        },
+        true,
+      );
+      const press = Math.min(T.downforce * speed * speed, T.downforceMax) * STEP;
+      const lv = chassis.linvel();
+      chassis.setLinvel({ x: lv.x - up.x * press, y: lv.y - up.y * press, z: lv.z - up.z * press }, true);
       chassis.setAngularDamping(0.5);
     } else {
-      // En l'air : aucun contrôle, la voiture garde sa rotation
-      yawRate = w.y;
+      // En l'air : pas de contrôle, mais la voiture se remet doucement à plat (elle ne
+      // part pas en tonneau en quittant un virage relevé ou un tremplin).
+      yawRate = dot(w, up);
+      const level = cross(up, { x: 0, y: 1, z: 0 });
+      const ka = T.airLevel * STEP;
+      chassis.setAngvel({ x: w.x + level.x * ka, y: w.y + level.y * ka, z: w.z + level.z * ka }, true);
       chassis.setAngularDamping(T.airAngularDamping);
     }
     boostTimer = Math.max(0, boostTimer - STEP);
@@ -448,7 +564,7 @@ function buildSimulation(track: Track): Simulation {
 
   function speedKmh() {
     const v = chassis.linvel();
-    return Math.hypot(v.x, v.z) * 3.6;
+    return Math.hypot(v.x, v.y, v.z) * 3.6; // vitesse réelle, pentes comprises
   }
 
   function telemetry(): Telemetry {

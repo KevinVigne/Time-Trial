@@ -31,7 +31,7 @@ const track = createTestTrack();
 
 async function register(username: string) {
   const res = await app.inject({ method: "POST", url: "/api/players", payload: { username } });
-  return { res, body: res.json() as { id: number; username: string; token: string; error?: string; code?: string } };
+  return { res, body: res.json() as { id: number; username: string; token: string; isAdmin?: boolean; error?: string; code?: string } };
 }
 
 function submit(token: string | null, replay: unknown) {

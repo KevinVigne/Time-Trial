@@ -7,13 +7,32 @@
  */
 
 export type Segment =
-  | { kind: "straight"; length: number }
-  | { kind: "arc"; radius: number; angle: number }; // angle en degrés, > 0 = virage à gauche
+  | {
+      kind: "straight";
+      length: number;
+      /** Dénivelé sur le segment (m, > 0 = montée). */
+      rise?: number;
+      /** Pente linéaire (tremplin, cassure nette) au lieu d'une pente adoucie aux extrémités. */
+      linear?: boolean;
+    }
+  | {
+      kind: "arc";
+      radius: number;
+      angle: number; // degrés, > 0 = virage à gauche
+      rise?: number;
+      linear?: boolean;
+      /** Dévers en degrés : l'intérieur du virage est plus bas. Monte et redescend en douceur. */
+      bank?: number;
+    };
 
 export interface Pose {
   x: number;
+  /** Hauteur de la surface de la route. */
+  y: number;
   z: number;
   yaw: number;
+  /** Dévers (rad) : > 0 = bord gauche plus bas que le bord droit. */
+  bank: number;
 }
 
 export interface Sample extends Pose {
@@ -21,7 +40,14 @@ export interface Sample extends Pose {
   curved: boolean;
 }
 
-export interface WallPiece extends Pose {
+/** Pavé de mur : centre, orientation (quaternion) et demi-longueur. */
+export interface WallPiece {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  /** Orientation complète (pente et dévers compris). */
+  q: { x: number; y: number; z: number; w: number };
   halfLength: number;
   curved: boolean;
 }
@@ -29,11 +55,15 @@ export interface WallPiece extends Pose {
 export interface BoostPad extends Pose {
   halfLength: number;
   halfWidth: number;
+  /** Position le long de la piste et décalage latéral : le rendu épouse pente et dévers. */
+  s: number;
+  lateral: number;
 }
 
 /**
  * Porte à franchir : un plan en travers de la piste, à la distance `s` sur la ligne
- * centrale. On la franchit en allant vers l'avant et en restant dans `halfWidth`.
+ * centrale. On la franchit en allant vers l'avant, en restant dans `halfWidth` et à
+ * hauteur de la route (une porte ne compte pas si on passe dessous, sur un pont).
  */
 export interface Gate extends Pose {
   s: number;
@@ -46,7 +76,8 @@ export type Shape =
   | { type: "cone"; radius: number; halfHeight: number };
 
 export interface Obstacle extends Pose {
-  y: number; // hauteur du centre
+  /** Hauteur absolue du centre (remplace celle de la route). */
+  y: number;
   shape: Shape;
   dynamic: boolean; // true = peut être percuté et déplacé
 }
@@ -65,6 +96,8 @@ export interface Track {
   /** Checkpoints à franchir dans l'ordre avant de pouvoir boucler le tour. */
   checkpoints: Gate[];
   spawn: Pose;
+  /** Vrai si la route quitte le sol plat (relief ou dévers) : la physique ajoute alors sa surface. */
+  elevated: boolean;
   poseAt(s: number, lateral?: number): Pose;
 }
 
@@ -78,20 +111,32 @@ export function leftOf(yaw: number) {
   return { x: Math.cos(yaw), z: -Math.sin(yaw) };
 }
 
+/** Point de la surface de la route à `lateral` mètres à gauche de la ligne centrale. */
+export function lateralPoint(p: Pose, lateral: number) {
+  const l = leftOf(p.yaw);
+  const c = Math.cos(p.bank);
+  return { x: p.x + l.x * lateral * c, y: p.y - lateral * Math.sin(p.bank), z: p.z + l.z * lateral * c };
+}
+
+const smoothstep = (t: number) => t * t * (3 - 2 * t);
+
 function sampleCenterline(segments: Segment[]): Sample[] {
-  const samples: Sample[] = [{ x: 0, z: 0, yaw: 0, s: 0, curved: false }];
+  const samples: Sample[] = [{ x: 0, y: 0, z: 0, yaw: 0, bank: 0, s: 0, curved: false }];
   let x = 0;
+  let y = 0;
   let z = 0;
   let yaw = 0;
   let s = 0;
 
   for (const seg of segments) {
+    const rise = seg.rise ?? 0;
+    const heightAt = (t: number) => y + rise * (seg.linear ? t : smoothstep(t));
     if (seg.kind === "straight") {
       const n = Math.max(1, Math.ceil(seg.length / SAMPLE_STEP));
       const f = forwardOf(yaw);
       for (let i = 1; i <= n; i++) {
         const d = (seg.length * i) / n;
-        samples.push({ x: x + f.x * d, z: z + f.z * d, yaw, s: s + d, curved: false });
+        samples.push({ x: x + f.x * d, y: heightAt(i / n), z: z + f.z * d, yaw, bank: 0, s: s + d, curved: false });
       }
       x += f.x * seg.length;
       z += f.z * seg.length;
@@ -105,14 +150,21 @@ function sampleCenterline(segments: Segment[]): Sample[] {
       const cx = x + sign * seg.radius * l0.x;
       const cz = z + sign * seg.radius * l0.z;
       const yaw0 = yaw;
+      // Dévers : monte sur les premiers mètres du virage, redescend sur les derniers
+      const bank = (sign * (seg.bank ?? 0) * Math.PI) / 180;
+      const ramp = Math.min(25, len / 3);
       for (let i = 1; i <= n; i++) {
         const a = yaw0 + (sign * total * i) / n;
         const l = leftOf(a);
+        const d = (len * i) / n;
+        const k = smoothstep(Math.min(1, d / ramp, (len - d) / ramp));
         samples.push({
           x: cx - sign * seg.radius * l.x,
+          y: heightAt(i / n),
           z: cz - sign * seg.radius * l.z,
           yaw: a,
-          s: s + (len * i) / n,
+          bank: bank * k,
+          s: s + d,
           curved: true,
         });
       }
@@ -122,8 +174,53 @@ function sampleCenterline(segments: Segment[]): Sample[] {
       yaw = last.yaw;
       s += len;
     }
+    y += rise;
   }
   return samples;
+}
+
+/** Quaternion d'une base orthonormée (colonnes : axes x, y, z du repère local). */
+function quatFromBasis(
+  ax: { x: number; y: number; z: number },
+  ay: { x: number; y: number; z: number },
+  az: { x: number; y: number; z: number },
+) {
+  const m00 = ax.x, m01 = ay.x, m02 = az.x;
+  const m10 = ax.y, m11 = ay.y, m12 = az.y;
+  const m20 = ax.z, m21 = ay.z, m22 = az.z;
+  const trace = m00 + m11 + m22;
+  if (trace > 0) {
+    const k = 0.5 / Math.sqrt(trace + 1);
+    return { w: 0.25 / k, x: (m21 - m12) * k, y: (m02 - m20) * k, z: (m10 - m01) * k };
+  }
+  if (m00 > m11 && m00 > m22) {
+    const k = 2 * Math.sqrt(1 + m00 - m11 - m22);
+    return { w: (m21 - m12) / k, x: 0.25 * k, y: (m01 + m10) / k, z: (m02 + m20) / k };
+  }
+  if (m11 > m22) {
+    const k = 2 * Math.sqrt(1 + m11 - m00 - m22);
+    return { w: (m02 - m20) / k, x: (m01 + m10) / k, y: 0.25 * k, z: (m12 + m21) / k };
+  }
+  const k = 2 * Math.sqrt(1 + m22 - m00 - m11);
+  return { w: (m10 - m01) / k, x: (m02 + m20) / k, y: (m12 + m21) / k, z: 0.25 * k };
+}
+
+type V3 = { x: number; y: number; z: number };
+const sub = (a: V3, b: V3): V3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+const cross = (a: V3, b: V3): V3 => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
+const norm = (a: V3): V3 => {
+  const l = Math.hypot(a.x, a.y, a.z) || 1;
+  return { x: a.x / l, y: a.y / l, z: a.z / l };
+};
+
+/** Normale de la route en un point (perpendiculaire à la pente et au dévers). */
+export function roadNormal(a: Pose, b: Pose): V3 {
+  const t = norm(sub(b, a));
+  const yaw = (a.yaw + b.yaw) / 2;
+  const bank = (a.bank + b.bank) / 2;
+  const l = leftOf(yaw);
+  const lat = { x: l.x * Math.cos(bank), y: -Math.sin(bank), z: l.z * Math.cos(bank) };
+  return norm(cross(t, lat));
 }
 
 export function buildTrack(
@@ -133,9 +230,8 @@ export function buildTrack(
   const samples = sampleCenterline(segments);
   const first = samples[0];
   const last = samples[samples.length - 1];
-  if (Math.hypot(last.x - first.x, last.z - first.z) > 0.5) {
-    throw new Error(`Circuit non fermé : écart de ${Math.hypot(last.x - first.x, last.z - first.z).toFixed(2)} m`);
-  }
+  const gap = Math.hypot(last.x - first.x, last.y - first.y, last.z - first.z);
+  if (gap > 0.5) throw new Error(`Circuit non fermé : écart de ${gap.toFixed(2)} m`);
   const length = last.s;
 
   function poseAt(s: number, lateral = 0): Pose {
@@ -150,35 +246,39 @@ export function buildTrack(
     const a = samples[lo];
     const b = samples[hi];
     const t = b.s > a.s ? (s - a.s) / (b.s - a.s) : 0;
-    const yaw = a.yaw + (b.yaw - a.yaw) * t;
-    const l = leftOf(yaw);
-    return {
-      x: a.x + (b.x - a.x) * t + l.x * lateral,
-      z: a.z + (b.z - a.z) * t + l.z * lateral,
-      yaw,
+    const center: Pose = {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+      z: a.z + (b.z - a.z) * t,
+      yaw: a.yaw + (b.yaw - a.yaw) * t,
+      bank: a.bank + (b.bank - a.bank) * t,
     };
+    return { ...center, ...lateralPoint(center, lateral) };
   }
 
-  // Murs : un pavé entre chaque paire d'échantillons, de chaque côté.
+  // Murs : un pavé entre chaque paire d'échantillons, de chaque côté, posé sur la route
+  // et incliné avec elle (pente et dévers).
   const walls: WallPiece[] = [];
   const off = opts.width / 2 + opts.wallThickness / 2;
   for (let i = 0; i < samples.length - 1; i++) {
     const a = samples[i];
     const b = samples[i + 1];
     for (const side of [1, -1]) {
-      const la = leftOf(a.yaw);
-      const lb = leftOf(b.yaw);
-      const ax = a.x + la.x * off * side;
-      const az = a.z + la.z * off * side;
-      const bx = b.x + lb.x * off * side;
-      const bz = b.z + lb.z * off * side;
-      const dx = bx - ax;
-      const dz = bz - az;
+      const pa = lateralPoint(a, off * side);
+      const pb = lateralPoint(b, off * side);
+      const d = sub(pb, pa);
+      const t = norm(d);
+      const n = roadNormal(a, b);
+      const across = norm(cross(n, t));
+      const up = cross(t, across);
+      const h = opts.wallHeight / 2;
       walls.push({
-        x: (ax + bx) / 2,
-        z: (az + bz) / 2,
-        yaw: Math.atan2(dx, dz),
-        halfLength: Math.hypot(dx, dz) / 2 + 0.15, // léger recouvrement, pas de trou
+        x: (pa.x + pb.x) / 2 + up.x * h,
+        y: (pa.y + pb.y) / 2 + up.y * h,
+        z: (pa.z + pb.z) / 2 + up.z * h,
+        yaw: Math.atan2(d.x, d.z),
+        q: quatFromBasis(across, up, t),
+        halfLength: Math.hypot(d.x, d.y, d.z) / 2 + 0.15, // léger recouvrement, pas de trou
         curved: b.curved,
       });
     }
@@ -205,6 +305,7 @@ export function buildTrack(
     checkpoints,
     // La voiture démarre sur la ligne, départ arrêté.
     spawn: poseAt(0),
+    elevated: samples.some((p) => Math.abs(p.y) > 0.01 || p.bank !== 0),
     poseAt,
   };
 }
@@ -232,7 +333,7 @@ export function createTestTrack(): Track {
   const H = track.length / 2;
 
   const boost = (s: number, lateral: number) => {
-    track.boostPads.push({ ...track.poseAt(s, lateral), halfLength: 5, halfWidth: 3 });
+    track.boostPads.push({ ...track.poseAt(s, lateral), halfLength: 5, halfWidth: 3, s, lateral });
   };
   const block = (s: number, lateral: number) => {
     track.obstacles.push({
@@ -297,5 +398,63 @@ export function createTestTrack(): Track {
   block(H + sweeperEnd + 80, 4.5);
   boost(H + chicaneEnd + 20, 3);
 
+  return track;
+}
+
+/**
+ * « Col des Lacets » (~1,75 km) : un circuit de relief et de virages.
+ *
+ *  1. Départ à plat, grand virage relevé, puis la montée commence.
+ *  2. Deux épingles relevées à 20° (rayon 28 m) qui grimpent les lacets jusqu'à 25 m.
+ *  3. Replat en crête, tremplin (cassure nette) et longue pente de réception.
+ *  4. Spirale relevée de 450° qui descend de 16 m et repasse SOUS elle-même (pont).
+ *  5. Longue descente vers le sud, retour par deux virages relevés.
+ *
+ * Les longueurs des deux lignes droites du retour (250 m et 172 m) ont été calculées pour
+ * que la boucle se referme exactement ; le dénivelé total est nul.
+ */
+export function createLacetsTrack(): Track {
+  const segments: Segment[] = [
+    { kind: "straight", length: 120 },
+    { kind: "arc", radius: 60, angle: -90, bank: 12 },
+    { kind: "straight", length: 60, rise: 5 },
+    { kind: "arc", radius: 28, angle: 180, bank: 20, rise: 6 }, // épingle 1
+    { kind: "straight", length: 130, rise: 8 },
+    { kind: "arc", radius: 28, angle: -180, bank: 20, rise: 6 }, // épingle 2
+    { kind: "straight", length: 130, rise: 3 }, // crête
+    { kind: "straight", length: 30, rise: 1, linear: true }, // tremplin
+    { kind: "straight", length: 90, rise: -7, linear: true }, // réception
+    { kind: "arc", radius: 42, angle: -450, bank: 16, rise: -16 }, // spirale
+    { kind: "straight", length: 250, rise: -6 },
+    { kind: "arc", radius: 55, angle: -90, bank: 10 },
+    { kind: "straight", length: 172 },
+    { kind: "arc", radius: 55, angle: -90, bank: 10 },
+  ];
+  const track = buildTrack(segments, { width: 16, wallHeight: 1.2, wallThickness: 0.6, checkpointCount: 4 });
+
+  // Repère d'un segment : distance du début du circuit au début du segment n
+  const startOf = (n: number) =>
+    segments.slice(0, n).reduce((s, g) => s + (g.kind === "straight" ? g.length : (g.radius * Math.abs(g.angle) * Math.PI) / 180), 0);
+  const boost = (s: number, lateral: number) => {
+    track.boostPads.push({ ...track.poseAt(s, lateral), halfLength: 5, halfWidth: 3, s, lateral });
+  };
+  const cone = (s: number, lateral: number) => {
+    const p = track.poseAt(s, lateral);
+    track.obstacles.push({ ...p, y: p.y + 0.4, shape: { type: "cone", radius: 0.3, halfHeight: 0.4 }, dynamic: true });
+  };
+
+  boost(40, 0); // élan au départ
+  boost(startOf(4) + 30, -3); // dans la montée, entre les deux épingles
+  boost(startOf(6) + 60, 0); // sur la crête : de quoi décoller au tremplin
+  boost(startOf(10) + 20, 0); // sortie de spirale, en haut de la descente
+  boost(startOf(12) + 70, 3); // ligne droite du bas
+  // Cônes à la corde des épingles
+  for (const n of [3, 5]) {
+    const g = segments[n] as Extract<Segment, { kind: "arc" }>;
+    const mid = startOf(n) + (g.radius * Math.PI) / 2;
+    const inside = Math.sign(g.angle) * 6.5;
+    cone(mid - 2, inside);
+    cone(mid + 2, inside);
+  }
   return track;
 }
