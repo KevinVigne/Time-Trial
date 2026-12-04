@@ -9,7 +9,7 @@
  *  4. Col des Lacets : relief, virages relevés, saut et pont.
  */
 import { createPhysics, type CarInput, type Physics } from "../src/physics.ts";
-import { createLacetsTrack, createTestTrack, forwardOf, leftOf, type Track } from "../src/track.ts";
+import { BORDER_WIDTH, createLacetsTrack, createTestTrack, forwardOf, leftOf, type Track } from "../src/track.ts";
 import { resetTuning, tuning } from "../src/tuning.ts";
 import { RunTimer, formatTime, gateCrossing } from "../src/timing.ts";
 import { ReplayPlayer, ReplayRecorder, isReplay, quantizeInput, type Replay } from "../src/replay.ts";
@@ -57,7 +57,7 @@ check("freine jusqu'à l'arrêt", stopFrame >= 0, stopFrame >= 0 ? `(arrêt en $
 p = await fresh();
 drive(p, GO, 120);
 const y0 = yawOf(p);
-drive(p, { throttle: 1, brake: 0, steer: 1 }, 60);
+drive(p, { throttle: 1, brake: 0, steer: 1 }, 30); // une demi-seconde : avant d'atteindre la bordure
 check("tourne à gauche", yawOf(p) - y0 > 0.1, `(Δcap ${(yawOf(p) - y0).toFixed(2)} rad)`);
 
 p = await fresh();
@@ -257,6 +257,47 @@ check(
 // L'empreinte des règles suit les réglages par défaut.
 const v1 = physicsVersion(createTestTrack());
 check("empreinte stable", v1 === physicsVersion(createTestTrack()), `(${v1})`);
+
+section("Bordures : glisser ou grimper");
+{
+  // La voiture part sur la ligne droite, de biais vers une bordure, à une vitesse donnée.
+  async function towardBorder(kmh: number, deg: number, input: (i: number) => CarInput, frames = 240) {
+    const sp = track.spawn;
+    const p = await createPhysics(track);
+    const yaw = sp.yaw + (deg * Math.PI) / 180;
+    p.respawn({ ...sp, yaw, x: sp.x + Math.sin(sp.yaw) * 40, z: sp.z + Math.cos(sp.yaw) * 40 }, kmh / 3.6);
+    const l = leftOf(sp.yaw);
+    const r = { maxLat: 0, minUp: 1, endLat: 0, endUp: 1, endKmh: 0 };
+    for (let i = 0; i < frames; i++) {
+      p.step(input(i));
+      const t = p.chassis.translation();
+      const q = p.chassis.rotation();
+      const lat = Math.abs((t.x - sp.x) * l.x + (t.z - sp.z) * l.z);
+      const up = 1 - 2 * (q.x * q.x + q.z * q.z);
+      r.maxLat = Math.max(r.maxLat, lat);
+      r.minUp = Math.min(r.minUp, up);
+      r.endLat = lat;
+      r.endUp = up;
+    }
+    r.endKmh = p.speedKmh();
+    p.dispose();
+    return r;
+  }
+  const edge = track.width / 2; // bord de la route, au pied de la bordure
+  const slow = await towardBorder(80, 20, () => ({ throttle: 0, brake: 0, steer: 0 }), 150);
+  check("lentement : la bordure reste un mur (pas de grimpe)", slow.maxLat < edge - 0.6, `(centre à ${(edge - slow.maxLat).toFixed(2)} m du bord)`);
+  const fast = await towardBorder(200, 15, () => GO);
+  check("vite et en biais : la voiture monte sur la bordure", fast.maxLat > edge, `(centre ${(fast.maxLat - edge).toFixed(2)} m dans la bordure)`);
+  check("grimper ne retourne pas la voiture", fast.minUp > 0.6, `(inclinaison max ${((Math.acos(fast.minUp) * 180) / Math.PI).toFixed(0)}°)`);
+  check("grimper ne coûte pas de vitesse", fast.endKmh > 235, `(${fast.endKmh.toFixed(0)} km/h)`);
+  check("puis elle redescend sur la route", fast.endLat < edge - 0.5 && fast.endUp > 0.97);
+  const steep = await towardBorder(250, 30, () => GO);
+  check("même à 30° et 250 km/h, pas d'envol", steep.maxLat < edge + BORDER_WIDTH && steep.minUp > 0.5, `(inclinaison max ${((Math.acos(steep.minUp) * 180) / Math.PI).toFixed(0)}°)`);
+  const away = await towardBorder(200, 25, (i) => ({ throttle: 1, brake: 0, steer: i > 70 && i < 110 ? -1 : 0 }));
+  check("braquer vers la route fait redescendre", away.endLat < edge - 1 && away.endUp > 0.97, `(${away.endLat.toFixed(1)} m de l'axe)`);
+  const headOn = await towardBorder(200, 75, () => GO, 120);
+  check("de face : mur, la voiture ne grimpe pas", headOn.maxLat < edge - 0.6 && headOn.minUp > 0.9);
+}
 
 section("Respawn au dernier checkpoint");
 {

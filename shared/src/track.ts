@@ -95,31 +95,36 @@ const ARC_STEP = 1; // en virage
 const ARC_MAX_DEG = 1.5;
 
 /**
- * Profil des bordures, style Trackmania : (écart au bord de la route, hauteur) en mètres,
- * de la route vers l'extérieur. Face intérieure inclinée à ~80°, dessus arrondi, puis le
- * flanc extérieur qui descend sous la route (il habille le tablier des parties en hauteur).
+ * Rampe des bordures, style Trackmania : (écart au bord de la route, hauteur) en mètres, de
+ * la route vers l'extérieur. Un quart de tube qui part à plat et se redresse jusqu'à ~60° :
+ * lancée assez vite et d'assez biais, la voiture monte dessus (voir `physics.ts`).
  */
-export const BORDER_PROFILE: readonly (readonly [number, number])[] = [
+export const BORDER_RAMP_PROFILE: readonly (readonly [number, number])[] = [
   [0, 0],
-  [0.12, 0.68],
-  [0.24, 0.92],
-  [0.44, 1.02],
-  [0.8, 1.02],
-  [0.8, -0.9],
-];
-/**
- * Profil physique des bordures : une paroi verticale au pied de la bordure visible, plus
- * haute qu'elle (2,2 m). Une face inclinée soulèverait la voiture à chaque contact et
- * finirait par la faire passer par-dessus ; une paroi verticale la renvoie à plat, le long.
- */
-export const BORDER_COLLIDER_PROFILE: readonly (readonly [number, number])[] = [
-  [0, 0],
-  [0, 2.2],
-  [0.8, 2.2],
-  [0.8, -0.9],
+  [0.45, 0.06],
+  [0.85, 0.22],
+  [1.2, 0.48],
+  [1.45, 0.78],
+  [1.65, 1.1],
+  [1.8, 1.4],
 ];
 /** Largeur occupée par une bordure, depuis le bord de la route. */
-export const BORDER_WIDTH = 0.8;
+export const BORDER_WIDTH = 1.8;
+/** Profil visible : la rampe, puis le flanc extérieur qui descend sous la route (tablier). */
+export const BORDER_PROFILE: readonly (readonly [number, number])[] = [...BORDER_RAMP_PROFILE, [BORDER_WIDTH, -0.9]];
+/**
+ * Paroi physique au pied de la rampe, plus haute qu'elle (2,2 m) : quand la voiture n'a pas
+ * l'élan pour grimper, elle glisse le long au lieu d'être soulevée.
+ */
+export const BORDER_WALL_PROFILE: readonly (readonly [number, number])[] = [
+  [0, 0],
+  [0, 2.2],
+];
+/** Paroi invisible en haut de la rampe : on peut grimper, pas sortir de la piste. */
+export const BORDER_OUTER_PROFILE: readonly (readonly [number, number])[] = [
+  [BORDER_WIDTH, 1.1],
+  [BORDER_WIDTH, 3.6],
+];
 
 export function forwardOf(yaw: number) {
   return { x: Math.sin(yaw), z: Math.cos(yaw) };

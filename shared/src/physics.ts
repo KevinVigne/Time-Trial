@@ -1,5 +1,17 @@
 import RAPIER from "@dimforge/rapier3d-compat";
-import { BORDER_COLLIDER_PROFILE, BORDER_WIDTH, lateralPoint, ribbon, type Obstacle, type Pose, type Track } from "./track";
+import {
+  BORDER_OUTER_PROFILE,
+  BORDER_RAMP_PROFILE,
+  BORDER_WALL_PROFILE,
+  BORDER_WIDTH,
+  forwardOf,
+  lateralPoint,
+  leftOf,
+  ribbon,
+  type Obstacle,
+  type Pose,
+  type Track,
+} from "./track";
 import { tuning as T } from "./tuning";
 import { CENTER_OF_MASS, CHASSIS_INERTIA, CHASSIS_MASS, CHASSIS_REST_HEIGHT, HITBOXES, TIRE_HALF_WIDTH, WHEELS } from "./car-model";
 
@@ -200,7 +212,11 @@ export const GROUND_UNDER_ELEVATED = -3;
 // Groupes de collision : les roues de la hitbox ignorent le sol.
 const GROUND = 0x0001;
 const CAR = 0x0002;
+/** Paroi au pied des bordures (quand on n'a pas l'élan pour grimper) et paroi du haut. */
 const BORDER = 0x0004;
+/** Rampe des bordures : roulable seulement en « mode grimpe ». */
+const RAMP = 0x0008;
+const OUTER = 0x0010;
 const ALL = 0xffff;
 /** Groupes Rapier : appartenance sur les 16 bits hauts, filtre sur les 16 bits bas. */
 const groups = (membership: number, filter: number) => (membership << 16) | filter;
@@ -221,21 +237,27 @@ function buildSimulation(track: Track): Simulation {
       .setCollisionGroups(groups(GROUND, ALL)),
   );
 
-  // Bordures : deux rubans continus (face inclinée, dessus, flanc), sans frottement pour
-  // qu'on glisse le long au lieu d'accrocher. Leurs poignées servent à détecter le contact.
+  // Bordures, de chaque côté, trois rubans continus sans frottement :
+  //  - la paroi du pied (verticale) : sans l'élan pour grimper, on glisse le long ;
+  //  - la rampe (quart de tube) : roulable quand la voiture est en « mode grimpe » ;
+  //  - la paroi du haut (invisible) : on peut grimper, pas quitter la piste.
+  // Les parois servent aussi à détecter le contact (glissade), la rampe à savoir si on y roule.
   const borders: RAPIER.Collider[] = [];
+  const ramps: RAPIER.Collider[] = [];
   if (track.bordered) {
-    for (const side of [1, -1] as const) {
-      const { vertices, indices } = ribbon(track.samples, BORDER_COLLIDER_PROFILE, side, track.width / 2);
-      borders.push(
-        world.createCollider(
-          RAPIER.ColliderDesc.trimesh(new Float32Array(vertices), new Uint32Array(indices), RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES)
-            .setFriction(0)
-            .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
-            .setRestitution(0)
-            .setCollisionGroups(groups(BORDER, ALL)),
-        ),
+    const make = (profile: typeof BORDER_RAMP_PROFILE, side: 1 | -1, group: number) => {
+      const { vertices, indices } = ribbon(track.samples, profile, side, track.width / 2);
+      return world.createCollider(
+        RAPIER.ColliderDesc.trimesh(new Float32Array(vertices), new Uint32Array(indices), RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES)
+          .setFriction(0)
+          .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
+          .setRestitution(0)
+          .setCollisionGroups(groups(group, ALL)),
       );
+    };
+    for (const side of [1, -1] as const) {
+      borders.push(make(BORDER_WALL_PROFILE, side, BORDER), make(BORDER_OUTER_PROFILE, side, OUTER));
+      ramps.push(make(BORDER_RAMP_PROFILE, side, RAMP));
     }
   }
 
@@ -305,6 +327,8 @@ function buildSimulation(track: Track): Simulation {
   );
   // Hitbox de la carrosserie : plusieurs pavés qui suivent la forme de la F1
   const carColliders: RAPIER.Collider[] = [];
+  /** Filtre de collision de chaque pièce, hors « mode grimpe » (qui retire la paroi du pied). */
+  const carFilters: number[] = [];
   for (const b of HITBOXES) {
     // Ailerons et nez frôlent la route (entrée d'un virage relevé, bas d'une pente) : ils ne
     // touchent que murs et obstacles. Sinon la détection de choc à haute vitesse (CCD)
@@ -316,9 +340,10 @@ function buildSimulation(track: Track): Simulation {
         .setTranslation(b.x, b.y, b.z)
         .setDensity(0)
         .setFriction(0.1)
-        .setCollisionGroups(groups(CAR, touchesGround ? ALL : ALL & ~GROUND)),
+        .setCollisionGroups(groups(CAR, touchesGround ? ALL : ALL & ~GROUND & ~RAMP)),
       chassis,
     ));
+    carFilters.push(touchesGround ? ALL : ALL & ~GROUND & ~RAMP);
   }
   // Hitbox des roues : cylindres couchés, qui touchent murs et obstacles mais pas le sol
   // (le contact au sol reste celui des rayons de suspension).
@@ -332,10 +357,16 @@ function buildSimulation(track: Track): Simulation {
         // Sans frottement : contre un mur, la roue glisse au lieu d'y grimper et de retourner la voiture
         .setFriction(0)
         .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
-        .setCollisionGroups(groups(CAR, ALL & ~GROUND)),
+        .setCollisionGroups(groups(CAR, ALL & ~GROUND & ~RAMP)),
       chassis,
     ));
+    carFilters.push(ALL & ~GROUND & ~RAMP);
   });
+  /** Demi-largeur de la voiture (hitbox), pour savoir à quelle distance elle est d'une bordure. */
+  const CAR_HALF_WIDTH = Math.max(
+    ...HITBOXES.map((b) => Math.abs(b.x) + b.hx),
+    ...WHEELS.map((w, i) => Math.abs(w.x) + TIRE_HALF_WIDTH[i]),
+  );
 
   // Véhicule à raycast : 4 roues, avant = +z
   const vehicle = world.createVehicleController(chassis);
@@ -364,6 +395,107 @@ function buildSimulation(track: Track): Simulation {
   let driftTime = 0;
   let slip = 0;
   let yawRate = 0;
+
+  // --- Bordures grimpables ---
+  /**
+   * « Mode grimpe » : la paroi du pied disparaît pour la voiture et ses roues roulent sur la
+   * rampe. Il s'active quand la voiture arrive sur une bordure assez vite et d'assez biais,
+   * et se coupe une fois qu'elle est revenue entière sur la route.
+   */
+  let climbing = false;
+  let climbOff = 0; // temps passé hors de la rampe, en mode grimpe
+  /** En mode grimpe : de combien le nez pointe vers la bordure (rad, > 0 = vers elle) et de quel côté. */
+  let climbInto = 0;
+  let climbSide = 1;
+  let onRamp = false;
+  /** Échantillon de la piste le plus proche de la voiture (suivi pas à pas). */
+  let cursor = nearestSample(chassis.translation(), 0, track.samples.length);
+
+  function nearestSample(p: V3, from: number, to: number) {
+    const n = track.samples.length;
+    let best = 0;
+    let bestD = Infinity;
+    for (let k = from; k < to; k++) {
+      const i = ((k % n) + n) % n;
+      const q = track.samples[i];
+      const d = (p.x - q.x) ** 2 + (p.y - q.y) ** 2 + (p.z - q.z) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  function setClimbing(on: boolean) {
+    climbing = on;
+    onRamp = false;
+    climbOff = 0;
+    carColliders.forEach((c, i) => c.setCollisionGroups(groups(CAR, on ? carFilters[i] & ~BORDER : carFilters[i])));
+  }
+
+  /** Une roue roule-t-elle sur une rampe de bordure ? */
+  function wheelOnRamp() {
+    for (let i = 0; i < 4; i++) {
+      const g = vehicle.wheelGroundObject(i);
+      if (g && ramps.some((r) => r.handle === g.handle)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Bordures : décide du mode grimpe pour ce pas. Position et vitesse sont mesurées dans le
+   * repère de la piste (échantillon le plus proche) : écart latéral, vitesse vers le bord.
+   */
+  function updateClimb(t: V3, v: V3, fwd: V3, grounded: boolean) {
+    if (!track.bordered) return;
+    cursor = nearestSample(t, cursor - 8, cursor + 9);
+    const p = track.samples[cursor];
+    const l = leftOf(p.yaw);
+    const f = forwardOf(p.yaw);
+    const c = Math.max(0.3, Math.cos(p.bank));
+    const lat = ((t.x - p.x) * l.x + (t.z - p.z) * l.z) / c;
+    const side = lat >= 0 ? 1 : -1;
+    climbSide = side;
+    const fh = Math.hypot(fwd.x, fwd.z) || 1;
+    climbInto = Math.asin(Math.max(-1, Math.min(1, ((fwd.x * l.x + fwd.z * l.z) / fh) * side)));
+    const gap = track.width / 2 - Math.abs(lat) - CAR_HALF_WIDTH; // jour entre la voiture et la bordure
+    if (!climbing) {
+      const toward = (((v.x * l.x + v.z * l.z) / c) * side); // vitesse vers la bordure
+      const along = Math.abs(v.x * f.x + v.z * f.z);
+      const angle = (Math.atan2(toward, along) * 180) / Math.PI;
+      const kmh = Math.hypot(v.x, v.y, v.z) * 3.6;
+      if (
+        toward > 0 &&
+        gap < 0.4 + toward * STEP * 3 && // à grande vitesse latérale, on avance de 0,5 m par pas
+
+        kmh >= T.borderClimbKmh &&
+        angle >= T.borderClimbAngle &&
+        angle <= T.borderClimbAngleMax
+      ) {
+        setClimbing(true);
+      }
+      return;
+    }
+    // En mode grimpe : on le garde tant qu'on roule sur la rampe, qu'on est en l'air ou que
+    // la voiture déborde encore sur la bordure (la paroi du pied la traverserait).
+    const touchingRamp = carColliders.some((cc) =>
+      ramps.some((r) => {
+        let hit = false;
+        world.contactPair(cc, r, (m) => {
+          if (m.numContacts() > 0) hit = true;
+        });
+        return hit;
+      }),
+    );
+    onRamp = wheelOnRamp() || touchingRamp;
+    // Sur la rampe, on grimpe sans être catapulté : le quart de tube changerait toute la
+    // vitesse vers la bordure en vitesse verticale.
+    if (onRamp && v.y > T.borderClimbLift) chassis.setLinvel({ x: v.x, y: T.borderClimbLift, z: v.z }, true);
+    if (onRamp || !grounded || gap < 0.05) climbOff = 0;
+    else climbOff += STEP;
+    if (climbOff > 0.1) setClimbing(false);
+  }
 
   function onBoostPad(x: number, y: number, z: number) {
     for (const p of track.boostPads) {
@@ -457,6 +589,7 @@ function buildSimulation(track: Track): Simulation {
       }
     }
     const grounded = contacts >= 2;
+    updateClimb(t, v, fwd, grounded);
 
     // Rapport engagé (sert à la pause de passage et à l'affichage)
     let newGear = 1;
@@ -512,7 +645,7 @@ function buildSimulation(track: Track): Simulation {
       // Plus la voiture est en travers, plus elle freine : rien à 0°, `driftDrag` à 90°, le double à 180°
       if (drifting) decel += T.driftDrag * (1 - Math.cos(slip));
       // Frottement contre une bordure : on perd un peu de vitesse, sans être arrêté
-      if (onBorder) decel += T.borderScrape;
+      if (onBorder && !climbing) decel += T.borderScrape;
 
       // Boost : pousse vers l'avant
       if (onBoostPad(t.x, t.y, t.z)) boostTimer = T.boostDuration;
@@ -540,7 +673,7 @@ function buildSimulation(track: Track): Simulation {
         const rate = (T.driftAngleRate * Math.PI) / 180;
         yawRate = turn + steer * rate - T.driftAlign * angle;
         [vx, vz] = rotate(vx, vz, turn * STEP);
-      } else if (onBorder && speed > 3) {
+      } else if (onBorder && !climbing && speed > 3) {
         // Contre une bordure, comme dans Trackmania : la voiture s'aligne sur la direction
         // où elle glisse (le long de la bordure) au lieu de pousser contre elle.
         yawRate = gripTurn + (fwdSpeed >= 0 ? slip : wrapAngle(slip - Math.PI)) * T.borderAlign;
@@ -556,6 +689,9 @@ function buildSimulation(track: Track): Simulation {
           [vx, vz] = rotate(vx, vz, Math.max(-maxTurn, Math.min(maxTurn, toward)));
         }
       }
+      // Sur une bordure grimpée, comme dans Trackmania : la rampe remet le nez dans l'axe de la
+      // piste s'il pointe vers l'extérieur. Braquer vers la route, lui, n'est jamais freiné.
+      if (climbing && onRamp && climbInto > 0) yawRate -= climbSide * climbInto * T.borderAlign;
       // Retour au repère du monde ; lacet autour de l'axe « haut » de la voiture
       chassis.setLinvel(
         {
@@ -612,9 +748,10 @@ function buildSimulation(track: Track): Simulation {
       vehicle.setWheelSideFrictionStiffness(i, 0);
       vehicle.setWheelFrictionSlip(i, 0);
     }
-    // Les rayons de suspension ne voient que la route, le sol et les obstacles : jamais les
-    // bordures, sinon les roues « monteraient » dessus.
-    vehicle.updateVehicle(STEP, undefined, groups(ALL, ~BORDER & 0xffff));
+    // Les rayons de suspension ne voient jamais les parois des bordures, et ne voient la
+    // rampe qu'en mode grimpe : sans élan, les roues ne « montent » pas dessus.
+    const rayFilter = ALL & ~BORDER & ~OUTER & ~(climbing ? 0 : RAMP);
+    vehicle.updateVehicle(STEP, undefined, groups(ALL, rayFilter));
     world.step();
   }
 
@@ -638,6 +775,8 @@ function buildSimulation(track: Track): Simulation {
     chassis.setLinvel({ x: Math.sin(pose.yaw) * speed, y: 0, z: Math.cos(pose.yaw) * speed }, true);
     chassis.setAngvel({ x: 0, y: 0, z: 0 }, true);
     drifting = false;
+    if (climbing) setClimbing(false);
+    cursor = nearestSample(pose, 0, track.samples.length);
     boostTimer = 0;
     shiftTimer = 0;
     yawRate = 0;
