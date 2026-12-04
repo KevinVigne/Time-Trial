@@ -243,6 +243,7 @@ function buildSimulation(track: Track): Simulation {
   let drifting = false;
   let driftDir = 0;
   let noSteerTime = 0;
+  let driftTime = 0;
   let slip = 0;
   let yawRate = 0;
 
@@ -309,16 +310,21 @@ function buildSimulation(track: Track): Simulation {
       drifting = true;
       driftDir = Math.sign(steer);
       noSteerTime = 0;
+      driftTime = 0;
     }
     if (drifting) {
-      const holding = Math.sign(steer) === driftDir && Math.abs(steer) > 0.1;
-      noSteerTime = holding ? 0 : noSteerTime + STEP;
-      if (noSteerTime > T.driftReleaseTime || fwdSpeed * 3.6 < T.driftExitKmh) drifting = false;
+      // Braquer dans un sens ou dans l'autre garde le drift : contre-braquer sert à le doser.
+      driftTime += STEP;
+      noSteerTime = Math.abs(steer) > 0.1 ? 0 : noSteerTime + STEP;
+      const angle = -slip; // cap de la voiture moins cap de la trajectoire
+      const straightened = driftTime > 0.25 && angle * driftDir < (2 * Math.PI) / 180;
+      // Vitesse totale (pas la vitesse vers l'avant) : en travers, celle-ci chute sans que la voiture ralentisse
+      if (noSteerTime > T.driftReleaseTime || speed * 3.6 < T.driftExitKmh || straightened) drifting = false;
     }
 
     if (grounded) {
       // --- Longitudinal ---
-      const reversing = input.brake > 0 && input.throttle === 0 && fwdSpeed < 1;
+      const reversing = !drifting && input.brake > 0 && input.throttle === 0 && fwdSpeed < 1;
       let accel = 0; // le long du nez
       if (reversing) {
         if (-fwdSpeed * 3.6 < T.reverseMaxKmh) accel = -T.reverseAccel;
@@ -332,7 +338,8 @@ function buildSimulation(track: Track): Simulation {
       let decel = 0; // s'oppose au mouvement
       if (!reversing && input.brake > 0) decel += input.brake * T.brakeDecel * (drifting ? T.driftBrakeFactor : 1);
       if (input.throttle === 0 && !reversing) decel += T.coastDecel;
-      if (drifting) decel += T.driftDrag * Math.min(1, Math.abs(slip) / ((T.driftAngleDeg * Math.PI) / 180));
+      // Plus la voiture est en travers, plus elle freine : rien à 0°, `driftDrag` à 90°, le double à 180°
+      if (drifting) decel += T.driftDrag * (1 - Math.cos(slip));
 
       // Boost : pousse vers l'avant
       if (onBoostPad(t.x, t.y, t.z)) boostTimer = T.boostDuration;
@@ -352,11 +359,13 @@ function buildSimulation(track: Track): Simulation {
       if (drifting) {
         // La trajectoire tourne plus serré qu'en adhérence, et la voiture se met en travers
         const driftRadius = curve(RADIUS_BY_KMH, speed * 3.6) * T.turnRadius;
-        const turn = driftDir * (speed / driftRadius) * Math.max(Math.abs(steer), 0.5) * T.driftTurn;
-        const target = driftDir * ((T.driftAngleDeg * Math.PI) / 180) * (0.6 + 0.4 * Math.abs(steer));
-        const angle = -slip; // cap de la voiture moins cap de la trajectoire
+        const into = Math.sign(steer) === driftDir ? Math.abs(steer) : 0;
+        const turn = driftDir * (speed / driftRadius) * Math.max(into, 0.5) * T.driftTurn;
+        // Pas d'angle maximal : braquer dans le sens du drift met la voiture de plus en plus
+        // en travers, contre-braquer la redresse. `driftAlign` (0 par défaut) la ramène seule.
+        const angle = -slip;
         const rate = (T.driftAngleRate * Math.PI) / 180;
-        yawRate = turn + Math.max(-rate, Math.min(rate, (target - angle) * 10));
+        yawRate = turn + steer * rate - T.driftAlign * angle;
         [vx, vz] = rotate(vx, vz, turn * STEP);
       } else {
         yawRate += (gripTurn - yawRate) * (1 - Math.exp(-T.yawResponse * STEP));

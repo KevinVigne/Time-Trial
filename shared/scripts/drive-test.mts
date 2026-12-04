@@ -111,7 +111,8 @@ while (p.speedKmh() < 250) p.step(GO);
 const driftStart = p.speedKmh();
 let driftAngle = 0;
 for (let i = 0; i < 60; i++) {
-  p.step({ throttle: 1, brake: i < 6 ? 1 : 0, steer: 1 });
+  // Frein tapé, braquage à fond 0,4 s pour se mettre en travers, puis un filet de braquage
+  p.step({ throttle: 1, brake: i < 6 ? 1 : 0, steer: i < 24 ? 1 : 0.12 });
   driftAngle = Math.max(driftAngle, Math.abs(p.telemetry().slipDeg));
 }
 check(
@@ -119,8 +120,7 @@ check(
   p.telemetry().drifting && driftAngle > 20 && p.speedKmh() > driftStart - 10,
   `(${driftStart.toFixed(0)} → ${p.speedKmh().toFixed(0)} km/h, ${driftAngle.toFixed(0)}°)`,
 );
-p.step({ throttle: 1, brake: 0, steer: 0 });
-for (let i = 0; i < 30; i++) p.step({ throttle: 1, brake: 0, steer: 0 });
+for (let i = 0; i < 50; i++) p.step({ throttle: 1, brake: 0, steer: 0 });
 check("lâcher le braquage rend l'adhérence", !p.telemetry().drifting && Math.abs(p.telemetry().slipDeg) < 3, `(${p.telemetry().slipDeg.toFixed(1)}°)`);
 
 let drifted150 = false;
@@ -130,6 +130,22 @@ for (let i = 0; i < 20; i++) {
   p.step({ throttle: 0, brake: 1, steer: 1 });
   if (p.telemetry().drifting) drifted150 = true;
 }
+p = await openGround();
+while (p.speedKmh() < 250) p.step(GO);
+let longAngle = 0;
+for (let i = 0; i < 96; i++) {
+  p.step({ throttle: 1, brake: i < 6 ? 1 : 0, steer: 1 });
+  longAngle = Math.max(longAngle, Math.abs(p.telemetry().slipDeg));
+}
+check("pas d'angle maximal en drift (braquage maintenu 1,6 s)", longAngle > 90, `(${longAngle.toFixed(0)}°)`);
+p = await openGround();
+while (p.speedKmh() < 250) p.step(GO);
+for (let i = 0; i < 42; i++) p.step({ throttle: 1, brake: i < 6 ? 1 : 0, steer: 1 });
+const beforeCounter = Math.abs(p.telemetry().slipDeg);
+for (let i = 0; i < 15; i++) p.step({ throttle: 1, brake: 0, steer: -1 });
+const counterAngle = Math.abs(p.telemetry().slipDeg);
+check("contre-braquer redresse sans sortir du drift", p.telemetry().drifting && counterAngle < beforeCounter - 8, `(${beforeCounter.toFixed(0)}° → ${counterAngle.toFixed(0)}°)`);
+
 check("pas de drift en dessous de ~185 km/h", !drifted150);
 
 p = await fresh();

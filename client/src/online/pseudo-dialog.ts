@@ -68,7 +68,10 @@ export function choosePseudo(api: Api): Promise<Session | null> {
     };
     skip.addEventListener("click", () => close(null));
     overlay.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") close(null);
+      if (e.key === "Escape") {
+        e.stopPropagation(); // Échap ferme cette fenêtre, pas le menu d'options derrière
+        close(null);
+      }
     });
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
