@@ -127,3 +127,133 @@ export function terrainGrid(track: Track): TerrainGrid {
   grids.set(track, grid);
   return grid;
 }
+
+// --- Arbres et rochers -----------------------------------------------------------------
+
+/** Générateur pseudo-aléatoire à graine : même décor à chaque chargement, partout. */
+export function rng(seed: number) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0;
+    return (s >>> 8) / 0x1000000;
+  };
+}
+
+/** Essences : sapin, sapin à étages, feuillu (formes dans `landscape.ts`). */
+export const TREE_TRUNK = [
+  { radius: 0.38, height: 2.2 },
+  { radius: 0.38, height: 2.2 },
+  { radius: 0.4, height: 3 },
+] as const;
+
+export interface TreePlacement {
+  model: 0 | 1 | 2;
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  rotY: number;
+}
+
+export interface RockPlacement {
+  x: number;
+  y: number;
+  z: number;
+  /** Échelle de l'icosaèdre de rayon 1, par axe. */
+  sx: number;
+  sy: number;
+  sz: number;
+  /** Rotation (angles d'Euler, ordre XYZ). */
+  rx: number;
+  ry: number;
+  rz: number;
+}
+
+export interface Decor {
+  trees: TreePlacement[];
+  rocks: RockPlacement[];
+}
+
+const MAX_TREES = 900;
+const decors = new WeakMap<Track, Decor>();
+
+/**
+ * Arbres et rochers, partagés par l'affichage et la physique (on les percute). Mis en cache
+ * par circuit. L'ordre des tirages ne doit pas changer : il fixe le décor.
+ */
+export function decorFor(track: Track): Decor {
+  const cached = decors.get(track);
+  if (cached) return cached;
+  const relief = createRelief(track);
+  const decor = { trees: scatterTrees(relief), rocks: placeRocks(track, relief) };
+  decors.set(track, decor);
+  return decor;
+}
+
+function scatterTrees(relief: Relief): TreePlacement[] {
+  const random = rng(20261203);
+  const trees: TreePlacement[] = [];
+  // Bosquets de 5 à 15 arbres, jamais une pluie uniforme ; clairières entre eux.
+  for (let attempt = 0; attempt < 700 && trees.length < MAX_TREES; attempt++) {
+    const angle = random() * Math.PI * 2;
+    const radius = 40 + random() * (relief.radius + 120);
+    const cx = relief.center.x + Math.cos(angle) * radius;
+    const cz = relief.center.z + Math.sin(angle) * radius;
+    const dc = relief.distance(cx, cz);
+    if (dc < CLEAR_ZONE + 8 || dc > 300) continue;
+    const count = 5 + Math.floor(random() * 11);
+    const spread = 5 + random() * 9;
+    const variant = random(); // essence dominante du bosquet
+    for (let k = 0; k < count && trees.length < MAX_TREES; k++) {
+      const x = cx + (random() - 0.5) * 2 * spread;
+      const z = cz + (random() - 0.5) * 2 * spread;
+      if (relief.distance(x, z) < CLEAR_ZONE) continue;
+      const model = (random() < 0.75 ? (variant < 0.45 ? 0 : variant < 0.75 ? 1 : 2) : Math.floor(random() * 3)) as 0 | 1 | 2;
+      const scale = 0.8 + random() * 0.6;
+      const rotY = random() * Math.PI * 2;
+      // Légèrement enfoncé : pas de tronc qui flotte sur une pente.
+      trees.push({ model, x, y: relief.height(x, z) - 0.4, z, scale, rotY });
+    }
+  }
+  return trees;
+}
+
+function placeRocks(track: Track, relief: Relief): RockPlacement[] {
+  const random = rng(7);
+  const out: RockPlacement[] = [];
+  const add = (x: number, z: number, size: number) => {
+    const rx = random() * 0.5;
+    const ry = random() * Math.PI * 2;
+    const rz = random() * 0.5;
+    const y = relief.height(x, z) + size * 0.15;
+    out.push({ x, y, z, sx: size * (1 + random() * 0.6), sy: size, sz: size * (1 + random() * 0.4), rx, ry, rz });
+  };
+
+  // Un groupe de rochers à l'extérieur de chaque virage : on le voit venir de loin.
+  const s = track.samples;
+  for (let i = 1; i < s.length; i++) {
+    if (!s[i].curved || s[i - 1].curved) continue;
+    let j = i;
+    while (j + 1 < s.length && s[j + 1].curved) j++;
+    const mid = s[Math.floor((i + j) / 2)];
+    let turn = s[j].yaw - s[i].yaw;
+    turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+    const outside = turn > 0 ? -1 : 1; // virage à gauche : l'extérieur est à droite
+    for (let k = 0; k < 3; k++) {
+      const lateral = (23 + random() * 6) * outside;
+      const along = (random() - 0.5) * 16;
+      const p = track.poseAt(mid.s + along, lateral);
+      add(p.x, p.z, 1.6 + random() * 1.6);
+    }
+  }
+  // Rochers épars, bas, jusque près de la piste
+  for (let n = 0; n < 160 && out.length < 70; n++) {
+    const angle = random() * Math.PI * 2;
+    const radius = 20 + random() * 260;
+    const x = relief.center.x + Math.cos(angle) * radius;
+    const z = relief.center.z + Math.sin(angle) * radius;
+    if (relief.distance(x, z) < 16) continue;
+    add(x, z, 0.6 + random() * 1.4);
+  }
+  return out;
+}

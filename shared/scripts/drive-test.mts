@@ -14,7 +14,7 @@ import { resetTuning, tuning } from "../src/tuning.ts";
 import { RunTimer, formatTime, gateCrossing } from "../src/timing.ts";
 import { ReplayPlayer, ReplayRecorder, isReplay, quantizeInput, type Replay } from "../src/replay.ts";
 import { simulateRun, stepRun } from "../src/simulate.ts";
-import { createRelief } from "../src/relief.ts";
+import { createRelief, decorFor } from "../src/relief.ts";
 import { physicsVersion } from "../src/version.ts";
 import { autopilot, playLap as playLapOn, type LapOptions } from "../src/testing/autopilot.ts";
 
@@ -317,6 +317,41 @@ section("Bordures, vibreurs et pentes");
       );
       q.dispose();
     }
+  }
+  {
+    // Herbe : moins d'accélération et d'adhérence qu'une route
+    const sp = track.spawn;
+    const f = forwardOf(sp.yaw);
+    async function launch(lateral: number) {
+      const p = await createPhysics(track);
+      const at = lateralPoint({ ...sp, x: sp.x + f.x * 40, z: sp.z + f.z * 40 }, lateral);
+      p.respawn({ ...sp, x: at.x, y: 0, z: at.z }, 0);
+      for (let i = 0; i < 120; i++) p.step(GO);
+      const r = { kmh: p.speedKmh(), grass: p.telemetry().grassWheels };
+      p.dispose();
+      return r;
+    }
+    const road = await launch(0);
+    const grass = await launch(14);
+    check("dans l'herbe, la voiture accélère moins", grass.grass === 4 && grass.kmh < road.kmh * 0.8, `(${grass.kmh.toFixed(0)} contre ${road.kmh.toFixed(0)} km/h en 2 s)`);
+  }
+  {
+    // Arbres solides : lancée droit sur un tronc, la voiture s'arrête net
+    const relief = createRelief(track);
+    const tree = decorFor(track).trees[0];
+    const yaw = 0.3;
+    const x = tree.x - Math.sin(yaw) * 8;
+    const z = tree.z - Math.cos(yaw) * 8;
+    const p = await createPhysics(track);
+    p.respawn({ x, y: relief.height(x, z), z, yaw, bank: 0 }, 80 / 3.6);
+    let closest = Infinity;
+    for (let i = 0; i < 120; i++) {
+      p.step(GO);
+      const t = p.chassis.translation();
+      closest = Math.min(closest, Math.hypot(t.x - tree.x, t.z - tree.z));
+    }
+    check("les arbres sont solides", closest > 1.5 && p.speedKmh() < 20, `(arrêtée à ${closest.toFixed(1)} m du tronc)`);
+    p.dispose();
   }
   const headOn = await towardBorder(200, 80, 120);
   check("de face : mur, on ne reste pas à cheval sur la bordure", headOn.lat < track.width / 2);
