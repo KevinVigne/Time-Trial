@@ -1,13 +1,15 @@
 import "./options-menu.css";
 import { ACTIONS, RESERVED, SLOTS, keyName, type Action, type KeyBindings } from "../game/keybindings";
+import type { CarModel } from "../game/car-models";
+import { FINISHES, PRESETS, SKIN_ZONES, sameSkin, type Skin } from "../game/skin";
 
 /**
  * Menu d'options : il s'ouvre avec l'engrenage (en bas à droite) ou Échap, et met le jeu en
  * pause. La pause ne fausse pas le classement : le chrono compte des pas de physique, et
  * aucun pas n'est joué tant que le menu est ouvert.
  *
- * Deux onglets : « Jeu » (actions, son, affichage, administration) et « Touches »
- * (modification des touches).
+ * Trois onglets : « Jeu » (actions, son, affichage, administration), « Voiture » (modèle
+ * et skin, appliqués en direct) et « Touches » (modification des touches).
  */
 
 export interface OptionsMenuActions {
@@ -18,6 +20,13 @@ export interface OptionsMenuActions {
   ghost: { visible: () => boolean; setVisible(on: boolean): void };
   skids: { visible: () => boolean; setVisible(on: boolean): void };
   hitbox: { visible: () => boolean; setVisible(on: boolean): void };
+  car: {
+    models: readonly CarModel[];
+    model(): CarModel;
+    setModel(model: CarModel): void;
+    skin(): Skin;
+    setSkin(skin: Skin): void;
+  };
   bindings: KeyBindings;
   /** Pendant la saisie d'une touche, le jeu doit ignorer le clavier. */
   onCapture(capturing: boolean): void;
@@ -61,6 +70,8 @@ export class OptionsMenu {
   private keyList: HTMLElement;
   private notice: HTMLElement;
   private tabs: { button: HTMLButtonElement; panel: HTMLElement }[] = [];
+  /** Met à jour les contrôles de l'onglet Voiture (après un clic sur une livrée…). */
+  private refreshCar: () => void = () => {};
   private openState = false;
   private admin = false;
   /** Saisie d'une nouvelle touche en cours : action et emplacement. */
@@ -95,9 +106,11 @@ export class OptionsMenu {
     const tabBar = el("div", "om-tabs", dialog);
     tabBar.setAttribute("role", "tablist");
     const gamePanel = el("div", "om-panel", dialog);
+    const carPanel = el("div", "om-panel", dialog);
     const keysPanel = el("div", "om-panel", dialog);
     for (const [label, panel] of [
       ["Jeu", gamePanel],
+      ["Voiture", carPanel],
       ["Touches", keysPanel],
     ] as const) {
       const index = this.tabs.length;
@@ -173,6 +186,8 @@ export class OptionsMenu {
       actions.hitbox.setVisible(on),
     );
 
+    this.buildCarPanel(carPanel);
+
     // --- Onglet Touches ---
     el("p", "om-note", keysPanel).textContent =
       "Clique sur une case puis appuie sur la touche voulue. Suppr retire la touche, Échap annule. Échap (menu) et 0 à 9 (choix du fantôme) ne se modifient pas.";
@@ -234,8 +249,90 @@ export class OptionsMenu {
     });
   }
 
+  /** Onglet Voiture : modèle, livrées toutes prêtes, couleur par zone, finition. */
+  private buildCarPanel(panel: HTMLElement) {
+    const { car } = this.actions;
+    el("p", "om-note", panel).textContent =
+      "Purement visuel : la conduite, la hitbox et le classement sont les mêmes quelle que soit la voiture.";
+
+    const models = el("section", "om-section", panel);
+    el("h3", "", models).textContent = "Modèle";
+    const modelList = el("div", "om-choices", models);
+    modelList.setAttribute("role", "radiogroup");
+    const modelButtons = car.models.map((model) => {
+      const b = el("button", "om-choice", modelList);
+      b.type = "button";
+      b.setAttribute("role", "radio");
+      el("strong", "", b).textContent = model.label;
+      el("small", "", b).textContent = model.credit;
+      b.addEventListener("click", () => {
+        car.setModel(model);
+        this.refreshCar();
+      });
+      return { model, b };
+    });
+
+    const presets = el("section", "om-section", panel);
+    el("h3", "", presets).textContent = "Livrées";
+    const presetList = el("div", "om-presets", presets);
+    const presetButtons = PRESETS.map((preset) => {
+      const b = el("button", "om-preset", presetList);
+      b.type = "button";
+      const swatch = el("span", "om-swatch", b);
+      swatch.style.background = `linear-gradient(135deg, ${preset.skin.body} 0 55%, ${preset.skin.wing} 55% 78%, ${preset.skin.nose} 78%)`;
+      el("span", "", b).textContent = preset.name;
+      b.addEventListener("click", () => {
+        car.setSkin({ ...preset.skin });
+        this.refreshCar();
+      });
+      return { preset, b };
+    });
+
+    const colors = el("section", "om-section", panel);
+    el("h3", "", colors).textContent = "Couleurs";
+    const pickers = SKIN_ZONES.map(({ key, label }) => {
+      const row = el("label", "om-row om-color", colors);
+      el("span", "", row).textContent = label;
+      const input = el("input", "", row);
+      input.type = "color";
+      input.addEventListener("input", () => {
+        car.setSkin({ ...car.skin(), [key]: input.value });
+        this.refreshCar();
+      });
+      return { key, input };
+    });
+
+    const finishes = el("section", "om-section", panel);
+    el("h3", "", finishes).textContent = "Finition";
+    const finishBar = el("div", "om-segments", finishes);
+    finishBar.setAttribute("role", "radiogroup");
+    const finishButtons = FINISHES.map((finish) => {
+      const b = el("button", "om-segment", finishBar);
+      b.type = "button";
+      b.setAttribute("role", "radio");
+      b.textContent = finish.label;
+      b.addEventListener("click", () => {
+        car.setSkin({ ...car.skin(), finish: finish.id });
+        this.refreshCar();
+      });
+      return { finish, b };
+    });
+
+    this.refreshCar = () => {
+      const model = car.model();
+      const skin = car.skin();
+      for (const { model: m, b } of modelButtons) b.setAttribute("aria-checked", String(m.id === model.id));
+      for (const { preset, b } of presetButtons) b.classList.toggle("selected", sameSkin(preset.skin, skin));
+      for (const { key, input } of pickers) if (input.value.toLowerCase() !== skin[key].toLowerCase()) input.value = skin[key];
+      for (const { finish, b } of finishButtons) b.setAttribute("aria-checked", String(finish.id === skin.finish));
+    };
+    this.refreshCar();
+  }
+
   private showTab(index: number) {
     this.stopCapture();
+    // Onglet Voiture : fond net et menu sur le côté, pour voir la voiture changer en direct
+    this.overlay.classList.toggle("preview", this.tabs[index]?.button.textContent === "Voiture");
     this.tabs.forEach((t, i) => {
       t.button.setAttribute("aria-selected", String(i === index));
       t.panel.hidden = i !== index;
@@ -307,6 +404,7 @@ export class OptionsMenu {
     this.skidSwitch.checked = this.actions.skids.visible();
     this.soundSwitch.checked = this.actions.sound.enabled;
     this.hitboxSwitch.checked = this.actions.hitbox.visible();
+    this.refreshCar();
     this.overlay.hidden = false;
     this.overlay.querySelector<HTMLButtonElement>(".om-button.primary")?.focus();
     this.actions.onOpenChange(true);

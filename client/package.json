@@ -7,7 +7,8 @@
     "dev": "vite --host 0.0.0.0",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "import:f1-2022": "tsx scripts/import-f1-2022.mts"
   },
   "dependencies": {
     "@fontsource/barlow-condensed": "^5.3.0",
@@ -16,6 +17,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
     "@types/three": "^0.187.0",
     "typescript": "~5.9.3",
     "vite": "^8.4.1"

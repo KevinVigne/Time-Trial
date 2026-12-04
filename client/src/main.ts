@@ -17,7 +17,9 @@ import { CarAudio } from "./game/car-audio";
 import { CarView } from "./game/car-view";
 import { GhostDirector } from "./game/ghost-director";
 import { createStage } from "./game/stage";
+import { CAR_MODELS, loadCarModel, saveCarModel } from "./game/car-models";
 import { HitboxView } from "./game/hitbox-view";
+import { loadSkin, saveSkin } from "./game/skin";
 import { KeyboardInput } from "./game/input";
 import { KeyBindings, keyName, loadKeyboardLayout } from "./game/keybindings";
 import { SkidMarks } from "./game/skid-marks";
@@ -81,6 +83,9 @@ async function main() {
   let splitUntil = 0;
   let shownSplits = 0;
   let director: GhostDirector | null = null; // choix et affichage du fantôme, créé avec la scène
+  // Apparence de la voiture du joueur (purement visuelle, mémorisée dans le navigateur)
+  let carModel = loadCarModel();
+  let skin = loadSkin();
   const skids = new SkidMarks();
   const hitboxView = new HitboxView(physics);
   const audio = new CarAudio();
@@ -169,6 +174,21 @@ async function main() {
       visible: () => hitboxView.group.visible,
       setVisible: (on) => (hitboxView.group.visible = on),
     },
+    car: {
+      models: CAR_MODELS,
+      model: () => carModel,
+      setModel: (model) => {
+        carModel = model;
+        saveCarModel(model);
+        void car.loadModel(model);
+      },
+      skin: () => skin,
+      setSkin: (next) => {
+        skin = next;
+        saveSkin(next);
+        car.setSkin(next);
+      },
+    },
     bindings,
     onCapture: (capturing) => {
       input.enabled = !capturing;
@@ -239,9 +259,10 @@ async function main() {
   scene.add(hitboxView.group);
 
   const car = new CarView(physics);
+  car.setSkin(skin);
   scene.add(car.group);
   // Le modèle arrive en arrière-plan : le jeu est jouable avec les formes simples en attendant.
-  void car.loadModel();
+  void car.loadModel(carModel);
 
   director = new GhostDirector({
     api,
