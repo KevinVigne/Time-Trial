@@ -9,13 +9,13 @@
  * Les valeurs sont calculées automatiquement. Le code, lui, ne se mesure pas : quand on modifie
  * la logique de physics.ts ou timing.ts, il faut incrémenter RULES_VERSION à la main.
  */
-import { CHASSIS_HALF, CHASSIS_MASS, WHEELS } from "./car-model";
+import { CENTER_OF_MASS, CHASSIS_INERTIA, CHASSIS_MASS, HITBOXES, TIRE_HALF_WIDTH, WHEELS } from "./car-model";
 import { PHYSICS_HZ, SETTLE_STEPS } from "./physics";
 import type { Track } from "./track";
 import { defaultTuning } from "./tuning";
 
 /** À incrémenter à chaque changement de logique dans physics.ts, timing.ts ou replay.ts. */
-export const RULES_VERSION = 4;
+export const RULES_VERSION = 5;
 
 /** Hachage FNV-1a 32 bits, suffisant pour détecter un changement (pas pour la sécurité). */
 function fnv1a(text: string): string {
@@ -40,7 +40,10 @@ export function physicsVersion(track: Track): string {
     hz: PHYSICS_HZ,
     settle: SETTLE_STEPS,
     tuning: defaultTuning(),
-    chassis: CHASSIS_HALF,
+    hitboxes: HITBOXES,
+    tires: TIRE_HALF_WIDTH,
+    inertia: CHASSIS_INERTIA,
+    centerOfMass: CENTER_OF_MASS,
     mass: CHASSIS_MASS,
     wheels: WHEELS,
   };

@@ -33,18 +33,36 @@ Le client seul suffit pour conduire : sans serveur, les temps restent locaux.
 
 ## Contrôles
 
-| Action | Touches |
+| Action | Touches par défaut |
 | --- | --- |
-| Accélérer | ↑ / Z / W |
+| Accélérer | ↑ / Z (W en QWERTY) |
 | Freiner, reculer | ↓ / S / Espace |
-| Tourner | ← → / Q D / A D |
-| Retry | R |
+| Tourner | ← → / Q D (A D en QWERTY) |
+| Recommencer | R |
 | Choisir le fantôme (sur la ligne) | 0 à 9, ou clic |
 | Fantôme (afficher/masquer) | G |
 | Choisir un pseudo | P |
-| Panneau de réglages | T |
+| Réglages de conduite (admin) | T |
 | Menu d'options (pause) | Échap, ou l'engrenage en bas à droite |
 | Drifter (au-dessus de ~185 km/h) | braquer, puis taper le frein ; braquer pour se mettre plus en travers, contre-braquer pour redresser |
+
+Toutes les touches se changent dans **Options → Touches** (trois touches par action, mémorisées dans le navigateur). Échap et 0 à 9 sont réservés.
+
+## Administrateur
+
+Les **réglages de conduite** (touche T) et l'affichage de la **hitbox** sont réservés à l'administrateur. Pour les autres joueurs, la voiture roule toujours avec les réglages par défaut. Le rôle est stocké en base (`players.is_admin`) et ne se donne qu'en ligne de commande, jamais par l'API :
+
+```bash
+# le joueur doit d'abord avoir choisi ce pseudo dans le jeu
+docker compose exec server npm run admin -w server -- MonPseudo            # donner le rôle
+docker compose exec server npm run admin -w server -- MonPseudo --retirer  # le retirer
+```
+
+Recharger ensuite la page du jeu.
+
+## Hitbox
+
+La carrosserie n'est plus un pavé unique de 4,8 × 2 m : six pavés suivent la F1 (pontons, prise d'air, monocoque, nez, ailerons avant et arrière), et chaque roue a son cylindre, qui touche les murs et obstacles mais pas le sol (le contact au sol reste celui des rayons de suspension). Masse et inertie sont fixées à part, et le centre de gravité est à 32 cm du sol, comme sur une F1 : un choc de roue contre un mur ne retourne pas la voiture.
 
 ## Son et traces de pneus
 

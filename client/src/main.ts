@@ -16,10 +16,12 @@ import { CarAudio } from "./game/car-audio";
 import { CarView } from "./game/car-view";
 import { GhostDirector } from "./game/ghost-director";
 import { createStage } from "./game/stage";
+import { HitboxView } from "./game/hitbox-view";
 import { KeyboardInput } from "./game/input";
+import { KeyBindings, keyName, loadKeyboardLayout } from "./game/keybindings";
 import { SkidMarks } from "./game/skid-marks";
 import { TrackView } from "./game/track-view";
-import { createTuningPanel, loadSavedTuning } from "./game/tuning-panel";
+import { createTuningPanel } from "./game/tuning-panel";
 import { OptionsMenu } from "./ui/options-menu";
 import { Api, ApiError, loadSession, saveSession, type RunResult, type Session } from "./online/api";
 import { choosePseudo } from "./online/pseudo-dialog";
@@ -41,12 +43,14 @@ function describeResult(r: RunResult): string {
 }
 
 async function main() {
-  loadSavedTuning();
+  // Réglages de conduite : valeurs par défaut tant que le serveur n'a pas confirmé un admin
   const tuningPanel = createTuningPanel();
+  const bindings = new KeyBindings();
+  await loadKeyboardLayout(); // pour afficher « Z » et non « W » sur un clavier AZERTY
   const track = getTrackInfo(TRACK_SLUG)!.create();
   const physics = await createPhysics(track);
   const rules = physicsVersion(track);
-  const input = new KeyboardInput();
+  const input = new KeyboardInput(bindings);
   const timer = new RunTimer(track);
   const recorder = new ReplayRecorder();
   const api = new Api(API_URL);
@@ -61,6 +65,7 @@ async function main() {
   let shownSplits = 0;
   let director: GhostDirector | null = null; // choix et affichage du fantôme, créé avec la scène
   const skids = new SkidMarks();
+  const hitboxView = new HitboxView(physics);
   const audio = new CarAudio();
   let lastCommand = quantizeInput({ throttle: 0, brake: 0, steer: 0 });
 
@@ -91,6 +96,7 @@ async function main() {
     const chosen = await choosePseudo(api);
     if (chosen) {
       session = chosen;
+      setAdmin(chosen.isAdmin === true); // un nouveau pseudo n'est jamais admin
       saveSession(chosen);
       apiOnline = true;
     }
@@ -98,6 +104,24 @@ async function main() {
   input.onChoosePseudo = () => {
     if (!menu.isOpen) void askPseudo();
   };
+  input.onToggleTuning = () => {
+    if (!menu.isOpen) tuningPanel.toggle(); // sans effet si le joueur n'est pas admin
+  };
+
+  /** Rôle d'administrateur, confirmé par le serveur : réglages de conduite et hitbox. */
+  function setAdmin(on: boolean) {
+    tuningPanel.setAllowed(on);
+    menu.setAdmin(on);
+    if (!on) hitboxView.group.visible = false;
+  }
+
+  /** Rappel des principales touches, en bas à gauche, selon les touches choisies. */
+  const keysHint = () => {
+    const k = (a: Parameters<typeof bindings.keys>[0]) => (bindings.keys(a)[0] ? keyName(bindings.keys(a)[0]) : "—");
+    hud.setKeysHint(`Échap options · ${k("restart")} recommencer · ${k("ghost")} fantôme`, k("restart"));
+  };
+  bindings.onChange(keysHint);
+  keysHint();
 
   let paused = false;
   const menu = new OptionsMenu({
@@ -124,8 +148,18 @@ async function main() {
       visible: () => skids.visible,
       setVisible: (on) => (skids.visible = on),
     },
+    hitbox: {
+      visible: () => hitboxView.group.visible,
+      setVisible: (on) => (hitboxView.group.visible = on),
+    },
+    bindings,
+    onCapture: (capturing) => {
+      input.enabled = !capturing;
+      input.clear();
+    },
     onOpenChange: (open) => {
       paused = open;
+      input.clear();
       audio.setPaused(open);
     },
   });
@@ -136,7 +170,8 @@ async function main() {
     if (!apiOnline) return;
     if (session) {
       try {
-        await api.me(session.token);
+        const me = await api.me(session.token);
+        setAdmin(me.isAdmin === true);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           session = null; // base remise à zéro côté serveur : il faut un nouveau pseudo
@@ -150,7 +185,8 @@ async function main() {
   /** Envoie un tour bouclé au serveur, qui le rejoue avant de le classer. */
   async function submit(replay: Replay) {
     if (!session) {
-      onlineMessage = "Tour non envoyé : choisis un pseudo (P) pour entrer au classement";
+      const pseudoKey = bindings.keys("pseudo")[0];
+      onlineMessage = `Tour non envoyé : choisis un pseudo${pseudoKey ? ` (${keyName(pseudoKey)})` : ""} pour entrer au classement`;
       return;
     }
     const sentFor = attempt;
@@ -183,6 +219,7 @@ async function main() {
   scene.add(trackView.group);
 
   scene.add(skids.mesh);
+  scene.add(hitboxView.group);
 
   const car = new CarView(physics);
   scene.add(car.group);
@@ -288,6 +325,7 @@ async function main() {
     }
     car.update();
     skids.update();
+    hitboxView.update();
     audio.update(physics.telemetry(), lastCommand, dt);
     director?.update(run.phase === "ready");
     trackView.setCheckpointsPassed(run.checkpointsPassed);

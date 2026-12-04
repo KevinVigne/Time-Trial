@@ -22,6 +22,10 @@ BEGIN
   END IF;
 END $$;
 
+-- Administrateur : seul rôle qui peut modifier les réglages de conduite dans le jeu.
+-- Donné en ligne de commande (npm run admin -w server -- <pseudo>), jamais par l'API.
+ALTER TABLE players ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT false;
+
 -- Un pseudo est unique sans tenir compte de la casse : « Kevin » et « kevin » sont le même.
 CREATE UNIQUE INDEX IF NOT EXISTS players_username_lower ON players (lower(username));
 
