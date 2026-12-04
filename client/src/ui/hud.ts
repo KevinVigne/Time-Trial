@@ -26,8 +26,12 @@ export interface HudState {
   /** Fantôme en piste : « Pilote, record du circuit » et son temps. */
   ghost: { description: string; timeMs: number } | null;
   ghostHidden: boolean;
-  /** Écart au passage du dernier checkpoint, tant qu'il est affiché. */
-  delta: { ms: number; against: string } | null;
+  /**
+   * Écart au passage du dernier checkpoint (ou à l'arrivée), tant qu'il est affiché :
+   * doré = en avance sur le record perso, bleu = en avance sur le dernier tour terminé
+   * seulement, rouge = en retard.
+   */
+  delta: { ms: number; kind: SplitKind; against: string } | null;
   /** Résultat du tour (« Record battu ! −0.312 »), à l'arrivée. */
   result: string | null;
   /** Retour du serveur sur le tour (« Classement : 3e / 12 »). */
@@ -36,6 +40,8 @@ export interface HudState {
   pilot: string | null;
   server: "…" | "en ligne" | "hors ligne";
 }
+
+export type SplitKind = "record" | "last" | "behind";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", parent?: HTMLElement) {
   const node = document.createElement(tag);
@@ -46,7 +52,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", paren
 
 export class Hud {
   private time: HTMLElement;
-  private pips: HTMLElement;
+  private cp: HTMLElement;
+  private info: HTMLElement;
+  private rearSpeed: HTMLElement;
   private delta: HTMLElement;
   private result: HTMLElement;
   private resultTitle: HTMLElement;
@@ -70,7 +78,7 @@ export class Hud {
     const top = el("div", "hud-top", root);
     const chrono = el("div", "panel hud-chrono", top);
     this.time = el("span", "display hud-time", chrono);
-    this.pips = el("div", "hud-pips", chrono);
+    this.cp = el("div", "hud-cp", chrono);
     this.delta = el("span", "pill hud-delta", top);
     this.result = el("div", "panel hud-result", top);
     this.resultTitle = el("div", "display hud-result-title", this.result);
@@ -80,6 +88,7 @@ export class Hud {
     this.message = el("span", "pill hud-message", top);
 
     const info = el("div", "panel hud-info", root);
+    this.info = info;
     const row = (label: string) => {
       const line = el("div", "", info);
       el("span", "hud-label", line).textContent = label;
@@ -96,6 +105,11 @@ export class Hud {
     this.speed = el("span", "display hud-kmh", speed);
     el("span", "hud-unit", speed).textContent = "km/h";
     this.gear = el("span", "hud-gear", speed);
+
+    // Vitesse sur l'arrière de la voiture, placée à l'écran par main.ts à chaque image
+    this.rearSpeed = el("div", "display hud-rear-speed", root);
+    this.rearSpeed.setAttribute("aria-hidden", "true"); // doublon de la vitesse en bas
+    this.rearSpeed.hidden = true;
 
     this.keys = el("div", "pill hud-keys", root);
     this.keys.textContent = "Échap options";
@@ -116,24 +130,13 @@ export class Hud {
   update(s: HudState) {
     this.set(this.time, formatTime(s.timeMs));
 
-    // Une barre par checkpoint : franchi, prochain, à venir
-    const pips = `${s.checkpointsPassed}/${s.checkpointCount}`;
-    if (this.last.get(this.pips) !== pips) {
-      this.last.set(this.pips, pips);
-      this.pips.replaceChildren(
-        ...Array.from({ length: s.checkpointCount }, (_, i) => {
-          const state = i < s.checkpointsPassed ? "passed" : i === s.checkpointsPassed ? "next" : "";
-          return el("span", `hud-pip ${state}`);
-        }),
-      );
-      this.pips.setAttribute("aria-label", `Checkpoints : ${s.checkpointsPassed} sur ${s.checkpointCount}`);
-    }
+    // Checkpoints franchis, en chiffres : « CP 1/3 »
+    this.set(this.cp, `CP ${s.checkpointsPassed}/${s.checkpointCount}`);
 
     this.show(this.delta, s.delta !== null);
     if (s.delta) {
-      this.set(this.delta, `${formatDelta(s.delta.ms)} sur ${s.delta.against}`);
-      this.delta.classList.toggle("ahead", s.delta.ms < 0);
-      this.delta.classList.toggle("behind", s.delta.ms >= 0);
+      this.set(this.delta, `${formatDelta(s.delta.ms)} ${s.delta.against}`);
+      for (const kind of ["record", "last", "behind"] as const) this.delta.classList.toggle(kind, s.delta.kind === kind);
     }
 
     this.show(this.result, s.phase === "finished");
@@ -162,8 +165,19 @@ export class Hud {
     this.show(this.drift, s.driftDeg !== null);
     if (s.driftDeg !== null) this.set(this.drift, `DRIFT ${Math.abs(s.driftDeg).toFixed(0)}°`);
 
-    // Sur la ligne, le menu des fantômes occupe le coin bas gauche.
-    this.show(this.keys, s.phase !== "ready");
+    // Pendant la course, l'écran reste dégagé : record, fantôme et rappel des touches
+    // ne s'affichent qu'avant le départ et après l'arrivée. Sur la ligne, le menu des
+    // fantômes occupe le coin bas gauche.
+    this.show(this.info, s.phase !== "running");
+    this.show(this.keys, s.phase === "finished");
+  }
+
+  /** Vitesse sur l'arrière de la voiture : position à l'écran (px), ou null pour la cacher. */
+  setRearSpeed(pos: { x: number; y: number; scale: number } | null, kmh: number) {
+    this.show(this.rearSpeed, pos !== null);
+    if (!pos) return;
+    this.set(this.rearSpeed, kmh.toFixed(0));
+    this.rearSpeed.style.transform = `translate(${pos.x.toFixed(1)}px, ${pos.y.toFixed(1)}px) translate(-50%, -50%) scale(${pos.scale.toFixed(3)})`;
   }
 
   /** Rappel des touches en bas à gauche (il suit les touches choisies par le joueur). */

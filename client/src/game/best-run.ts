@@ -40,3 +40,30 @@ export function saveBest(track: string, run: BestRun) {
     /* stockage plein ou indisponible : le record reste en mémoire pour la session */
   }
 }
+
+/** Dernier tour terminé (temps et splits), pour l'écart « bleu » aux checkpoints. */
+export interface LastRun {
+  timeMs: number;
+  splits: number[];
+  physics: string;
+}
+
+const lastKey = (track: string) => `time-trial:last:${track}`;
+
+export function loadLast(track: string, physics: string): LastRun | null {
+  try {
+    const run = JSON.parse(localStorage.getItem(lastKey(track)) ?? "null") as Partial<LastRun> | null;
+    if (!run || run.physics !== physics || typeof run.timeMs !== "number" || !Array.isArray(run.splits)) return null;
+    return { timeMs: run.timeMs, splits: run.splits.filter((v) => Number.isFinite(v)), physics };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLast(track: string, run: LastRun) {
+  try {
+    localStorage.setItem(lastKey(track), JSON.stringify(run));
+  } catch {
+    /* ignoré : le dernier tour reste en mémoire pour la session */
+  }
+}
