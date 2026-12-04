@@ -40,18 +40,6 @@ export interface Sample extends Pose {
   curved: boolean;
 }
 
-/** Pavé de mur : centre, orientation (quaternion) et demi-longueur. */
-export interface WallPiece {
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
-  /** Orientation complète (pente et dévers compris). */
-  q: { x: number; y: number; z: number; w: number };
-  halfLength: number;
-  curved: boolean;
-}
-
 export interface BoostPad extends Pose {
   halfLength: number;
   halfWidth: number;
@@ -88,7 +76,8 @@ export interface Track {
   wallThickness: number;
   length: number;
   samples: Sample[];
-  walls: WallPiece[];
+  /** Bordures des deux côtés (false : terrain dégagé, pour les mesures et les tests). */
+  bordered: boolean;
   boostPads: BoostPad[];
   obstacles: Obstacle[];
   /** Ligne de départ et d'arrivée : le tour commence et finit ici. */
@@ -101,7 +90,36 @@ export interface Track {
   poseAt(s: number, lateral?: number): Pose;
 }
 
-const SAMPLE_STEP = 2; // mètres entre deux échantillons
+const SAMPLE_STEP = 2; // mètres entre deux échantillons, en ligne droite
+const ARC_STEP = 1; // en virage
+const ARC_MAX_DEG = 1.5;
+
+/**
+ * Profil des bordures, style Trackmania : (écart au bord de la route, hauteur) en mètres,
+ * de la route vers l'extérieur. Face intérieure inclinée à ~80°, dessus arrondi, puis le
+ * flanc extérieur qui descend sous la route (il habille le tablier des parties en hauteur).
+ */
+export const BORDER_PROFILE: readonly (readonly [number, number])[] = [
+  [0, 0],
+  [0.12, 0.68],
+  [0.24, 0.92],
+  [0.44, 1.02],
+  [0.8, 1.02],
+  [0.8, -0.9],
+];
+/**
+ * Profil physique des bordures : une paroi verticale au pied de la bordure visible, plus
+ * haute qu'elle (2,2 m). Une face inclinée soulèverait la voiture à chaque contact et
+ * finirait par la faire passer par-dessus ; une paroi verticale la renvoie à plat, le long.
+ */
+export const BORDER_COLLIDER_PROFILE: readonly (readonly [number, number])[] = [
+  [0, 0],
+  [0, 2.2],
+  [0.8, 2.2],
+  [0.8, -0.9],
+];
+/** Largeur occupée par une bordure, depuis le bord de la route. */
+export const BORDER_WIDTH = 0.8;
 
 export function forwardOf(yaw: number) {
   return { x: Math.sin(yaw), z: Math.cos(yaw) };
@@ -145,14 +163,18 @@ function sampleCenterline(segments: Segment[]): Sample[] {
       const sign = Math.sign(seg.angle);
       const total = (Math.abs(seg.angle) * Math.PI) / 180;
       const len = seg.radius * total;
-      const n = Math.max(2, Math.ceil(len / SAMPLE_STEP));
+      // Virages découpés finement (≤ 1 m et ≤ 1,5° par tranche) : pas de facettes visibles
+      // dans une épingle, pas d'arête sur laquelle la voiture accroche.
+      const n = Math.max(2, Math.ceil(len / ARC_STEP), Math.ceil(Math.abs(seg.angle) / ARC_MAX_DEG));
       const l0 = leftOf(yaw);
       const cx = x + sign * seg.radius * l0.x;
       const cz = z + sign * seg.radius * l0.z;
       const yaw0 = yaw;
       // Dévers : monte sur les premiers mètres du virage, redescend sur les derniers
       const bank = (sign * (seg.bank ?? 0) * Math.PI) / 180;
-      const ramp = Math.min(25, len / 3);
+      // Transition douce : sur le bord extérieur, la route redescend d'autant à la sortie ;
+      // trop brusque, elle s'échapperait sous les roues (la voiture décollerait).
+      const ramp = Math.min(45, len * 0.4);
       for (let i = 1; i <= n; i++) {
         const a = yaw0 + (sign * total * i) / n;
         const l = leftOf(a);
@@ -223,6 +245,43 @@ export function roadNormal(a: Pose, b: Pose): V3 {
   return norm(cross(t, lat));
 }
 
+/**
+ * Ruban qui suit la piste : pour chaque échantillon, un profil en travers (écart latéral,
+ * hauteur le long de la normale de la route). Sert aux bordures (physique et rendu) et à
+ * la surface de la route. Les faces sont tournées vers la route et vers le haut.
+ *
+ * `side` : +1 = bord gauche, −1 = bord droit (le profil va du bord vers l'extérieur).
+ */
+export function ribbon(
+  samples: readonly Sample[],
+  profile: readonly (readonly [number, number])[],
+  side: 1 | -1,
+  baseLateral: number,
+): { vertices: number[]; indices: number[] } {
+  const vertices: number[] = [];
+  const indices: number[] = [];
+  const m = profile.length;
+  for (let i = 0; i < samples.length; i++) {
+    const p = samples[i];
+    const n = roadNormal(samples[Math.max(0, i - 1)], samples[Math.min(samples.length - 1, i + 1)]);
+    for (const [lat, h] of profile) {
+      const v = lateralPoint(p, side * (baseLateral + lat));
+      vertices.push(v.x + n.x * h, v.y + n.y * h, v.z + n.z * h);
+    }
+  }
+  for (let i = 0; i < samples.length - 1; i++) {
+    for (let k = 0; k < m - 1; k++) {
+      const a = i * m + k; // (i, k)
+      const b = (i + 1) * m + k; // (i+1, k)
+      const c = a + 1; // (i, k+1)
+      const d = b + 1; // (i+1, k+1)
+      if (side > 0) indices.push(a, b, c, b, d, c);
+      else indices.push(a, c, b, b, c, d);
+    }
+  }
+  return { vertices, indices };
+}
+
 export function buildTrack(
   segments: Segment[],
   opts: { width: number; wallHeight: number; wallThickness: number; checkpointCount?: number },
@@ -256,34 +315,6 @@ export function buildTrack(
     return { ...center, ...lateralPoint(center, lateral) };
   }
 
-  // Murs : un pavé entre chaque paire d'échantillons, de chaque côté, posé sur la route
-  // et incliné avec elle (pente et dévers).
-  const walls: WallPiece[] = [];
-  const off = opts.width / 2 + opts.wallThickness / 2;
-  for (let i = 0; i < samples.length - 1; i++) {
-    const a = samples[i];
-    const b = samples[i + 1];
-    for (const side of [1, -1]) {
-      const pa = lateralPoint(a, off * side);
-      const pb = lateralPoint(b, off * side);
-      const d = sub(pb, pa);
-      const t = norm(d);
-      const n = roadNormal(a, b);
-      const across = norm(cross(n, t));
-      const up = cross(t, across);
-      const h = opts.wallHeight / 2;
-      walls.push({
-        x: (pa.x + pb.x) / 2 + up.x * h,
-        y: (pa.y + pb.y) / 2 + up.y * h,
-        z: (pa.z + pb.z) / 2 + up.z * h,
-        yaw: Math.atan2(d.x, d.z),
-        q: quatFromBasis(across, up, t),
-        halfLength: Math.hypot(d.x, d.y, d.z) / 2 + 0.15, // léger recouvrement, pas de trou
-        curved: b.curved,
-      });
-    }
-  }
-
   // Portes : l'arrivée sur la ligne de départ (s = 0), les checkpoints répartis également.
   const gateHalfWidth = opts.width / 2;
   const checkpointCount = opts.checkpointCount ?? 3;
@@ -298,7 +329,7 @@ export function buildTrack(
     ...opts,
     length,
     samples,
-    walls,
+    bordered: true,
     boostPads: [],
     obstacles: [],
     finishLine,
@@ -405,7 +436,7 @@ export function createTestTrack(): Track {
  * « Col des Lacets » (~1,75 km) : un circuit de relief et de virages.
  *
  *  1. Départ à plat, grand virage relevé, puis la montée commence.
- *  2. Deux épingles relevées à 20° (rayon 28 m) qui grimpent les lacets jusqu'à 25 m.
+ *  2. Deux épingles relevées à 16° (rayon 28 m) qui grimpent les lacets jusqu'à 25 m.
  *  3. Replat en crête, tremplin (cassure nette) et longue pente de réception.
  *  4. Spirale relevée de 450° qui descend de 16 m et repasse SOUS elle-même (pont).
  *  5. Longue descente vers le sud, retour par deux virages relevés.
@@ -418,9 +449,9 @@ export function createLacetsTrack(): Track {
     { kind: "straight", length: 120 },
     { kind: "arc", radius: 60, angle: -90, bank: 12 },
     { kind: "straight", length: 60, rise: 5 },
-    { kind: "arc", radius: 28, angle: 180, bank: 20, rise: 6 }, // épingle 1
+    { kind: "arc", radius: 28, angle: 180, bank: 16, rise: 6 }, // épingle 1
     { kind: "straight", length: 130, rise: 8 },
-    { kind: "arc", radius: 28, angle: -180, bank: 20, rise: 6 }, // épingle 2
+    { kind: "arc", radius: 28, angle: -180, bank: 16, rise: 6 }, // épingle 2
     { kind: "straight", length: 130, rise: 3 }, // crête
     { kind: "straight", length: 30, rise: 1, linear: true }, // tremplin
     { kind: "straight", length: 90, rise: -7, linear: true }, // réception

@@ -9,6 +9,8 @@
 import * as THREE from "three";
 import { createPhysics, type Physics } from "@time-trial/shared/physics";
 import { ReplayPlayer, type Replay } from "@time-trial/shared/replay";
+import { stepRun } from "@time-trial/shared/simulate";
+import { RunTimer } from "@time-trial/shared/timing";
 import type { Track } from "@time-trial/shared/track";
 import { CarView } from "./car-view";
 
@@ -57,8 +59,14 @@ export class Ghost {
   readonly view: CarView;
   private replayPlayer: ReplayPlayer | null = null;
   private label = makeLabel();
+  /** Chrono propre au fantôme : il sait où est son dernier checkpoint (respawns rejoués). */
+  private timer: RunTimer;
 
-  private constructor(private physics: Physics) {
+  private constructor(
+    private physics: Physics,
+    track: Track,
+  ) {
+    this.timer = new RunTimer(track);
     this.view = new CarView(physics, { ghost: true });
     this.view.group.add(this.label.sprite);
     this.label.set("");
@@ -66,7 +74,7 @@ export class Ghost {
 
   /** Construit le fantôme : second monde physique et voiture translucide. */
   static async create(track: Track): Promise<Ghost> {
-    const ghost = new Ghost(await createPhysics(track));
+    const ghost = new Ghost(await createPhysics(track), track);
     await ghost.view.loadModel();
     return ghost;
   }
@@ -88,6 +96,7 @@ export class Ghost {
   /** Replace le fantôme sur la ligne, prêt à rejouer depuis le début. */
   restart() {
     this.physics.reset();
+    this.timer.reset();
     this.replayPlayer?.reset();
     this.view.update();
   }
@@ -105,7 +114,8 @@ export class Ghost {
   /** Avance d'un pas, à appeler en même temps que la physique du joueur. */
   step() {
     if (!this.replayPlayer) return;
-    this.physics.step(this.replayPlayer.next());
+    // Comme le joueur et le serveur : même boucle, respawns compris
+    stepRun(this.physics, this.timer, this.replayPlayer.next());
   }
 
   update() {

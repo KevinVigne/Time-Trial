@@ -41,6 +41,8 @@ const PARAMS = [
   { key: "suspCompression", label: "Amortissement (compression)", group: "Châssis", min: 0.5, max: 10, step: 0.1, value: 3 },
   { key: "suspRelaxation", label: "Amortissement (détente)", group: "Châssis", min: 0.5, max: 10, step: 0.1, value: 3.5 },
   { key: "suspTravel", label: "Débattement max (m)", group: "Châssis", min: 0.05, max: 0.6, step: 0.01, value: 0.3 },
+  { key: "borderScrape", label: "Perte de vitesse contre une bordure (m/s²)", group: "Châssis", min: 0, max: 40, step: 1, value: 8 },
+  { key: "borderAlign", label: "Alignement le long d'une bordure (1/s)", group: "Châssis", min: 0, max: 30, step: 0.5, value: 10 },
   { key: "roadAlign", label: "Alignement sur la route (1/s)", group: "Châssis", min: 0, max: 30, step: 0.5, value: 8 },
   { key: "downforce", label: "Appui aérodynamique (×v²)", group: "Châssis", min: 0, max: 0.02, step: 0.0005, value: 0.002 },
   { key: "downforceMax", label: "Appui max (m/s²)", group: "Châssis", min: 0, max: 40, step: 1, value: 6 },

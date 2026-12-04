@@ -1,5 +1,5 @@
 import RAPIER from "@dimforge/rapier3d-compat";
-import { lateralPoint, type Obstacle, type Track } from "./track";
+import { BORDER_COLLIDER_PROFILE, BORDER_WIDTH, lateralPoint, ribbon, type Obstacle, type Pose, type Track } from "./track";
 import { tuning as T } from "./tuning";
 import { CENTER_OF_MASS, CHASSIS_INERTIA, CHASSIS_MASS, CHASSIS_REST_HEIGHT, HITBOXES, TIRE_HALF_WIDTH, WHEELS } from "./car-model";
 
@@ -27,6 +27,8 @@ export interface CarInput {
   throttle: number; // 0..1
   brake: number; // 0..1
   steer: number; // -1 (droite) .. 1 (gauche)
+  /** Repartir du dernier checkpoint (une seule fois, au pas où la touche est pressée). */
+  respawn?: boolean;
 }
 
 export const NO_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0 };
@@ -118,6 +120,11 @@ export interface Physics {
   readonly vehicle: RAPIER.DynamicRayCastVehicleController;
   readonly props: Prop[]; // obstacles mobiles (caisses, cônes)
   step(input: CarInput): void;
+  /**
+   * Replace la voiture sur un point de la piste (respawn), à l'arrêt ou lancée à `speed`
+   * (m/s) dans l'axe de la piste. Les obstacles renversés restent où ils sont.
+   */
+  respawn(pose: Pose, speed: number): void;
   /** Reconstruit un monde neuf et repose la voiture sur la ligne de départ. */
   reset(): void;
   /** Libère la mémoire WebAssembly ; l'objet n'est plus utilisable ensuite. */
@@ -171,6 +178,7 @@ export async function createPhysics(track: Track): Promise<Physics> {
       return sim.props;
     },
     step: (input) => sim.step(input),
+    respawn: (pose, speed) => sim.respawn(pose, speed),
     reset() {
       sim.free();
       sim = fresh();
@@ -192,6 +200,7 @@ export const GROUND_UNDER_ELEVATED = -3;
 // Groupes de collision : les roues de la hitbox ignorent le sol.
 const GROUND = 0x0001;
 const CAR = 0x0002;
+const BORDER = 0x0004;
 const ALL = 0xffff;
 /** Groupes Rapier : appartenance sur les 16 bits hauts, filtre sur les 16 bits bas. */
 const groups = (membership: number, filter: number) => (membership << 16) | filter;
@@ -212,20 +221,28 @@ function buildSimulation(track: Track): Simulation {
       .setCollisionGroups(groups(GROUND, ALL)),
   );
 
-  // Murs du circuit
-  for (const w of track.walls) {
-    world.createCollider(
-      RAPIER.ColliderDesc.cuboid(track.wallThickness / 2, track.wallHeight / 2, w.halfLength)
-        .setTranslation(w.x, w.y, w.z)
-        .setRotation(w.q)
-        .setFriction(0.2),
-    );
+  // Bordures : deux rubans continus (face inclinée, dessus, flanc), sans frottement pour
+  // qu'on glisse le long au lieu d'accrocher. Leurs poignées servent à détecter le contact.
+  const borders: RAPIER.Collider[] = [];
+  if (track.bordered) {
+    for (const side of [1, -1] as const) {
+      const { vertices, indices } = ribbon(track.samples, BORDER_COLLIDER_PROFILE, side, track.width / 2);
+      borders.push(
+        world.createCollider(
+          RAPIER.ColliderDesc.trimesh(new Float32Array(vertices), new Uint32Array(indices), RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES)
+            .setFriction(0)
+            .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
+            .setRestitution(0)
+            .setCollisionGroups(groups(BORDER, ALL)),
+        ),
+      );
+    }
   }
 
   // Surface de la route, pour les circuits qui quittent le sol plat (montées, dévers, ponts).
   // Elle déborde sous les murs ; le sol plat reste en dessous, pour les autres circuits.
   if (track.elevated) {
-    const half = track.width / 2 + track.wallThickness;
+    const half = track.width / 2 + BORDER_WIDTH; // jusque sous les bordures
     const vertices: number[] = [];
     for (const p of track.samples) {
       for (const lat of [half, -half]) {
@@ -276,33 +293,38 @@ function buildSimulation(track: Track): Simulation {
       .setTranslation(spawn.x, spawn.y, spawn.z)
       .setRotation(spawnRot)
       .setCanSleep(false)
-      .setCcdEnabled(true) // à 300 km/h, la voiture parcourt 1,4 m par pas : sans CCD, elle traverserait les murs
+      // À 300 km/h, la voiture parcourt 1,4 m par pas : il faut anticiper les contacts pour
+      // ne pas traverser une bordure. CCD « douce » : elle prévoit les contacts à venir sans
+      // arrêter net le mouvement (la CCD classique prenait un frôlement de la route pour un
+      // impact et coupait la vitesse en sortie de virage relevé).
+      .setSoftCcdPrediction(2)
       .setAngularDamping(0.5)
       // Masse et inertie fixées ici : les pièces de la hitbox n'ont pas de densité, leur
       // forme ne change donc pas la tenue de route.
       .setAdditionalMassProperties(CHASSIS_MASS, CENTER_OF_MASS, CHASSIS_INERTIA, { x: 0, y: 0, z: 0, w: 1 }),
   );
   // Hitbox de la carrosserie : plusieurs pavés qui suivent la forme de la F1
+  const carColliders: RAPIER.Collider[] = [];
   for (const b of HITBOXES) {
     // Ailerons et nez frôlent la route (entrée d'un virage relevé, bas d'une pente) : ils ne
     // touchent que murs et obstacles. Sinon la détection de choc à haute vitesse (CCD)
     // prendrait ce frôlement pour un impact et couperait net la vitesse. La coque, elle,
     // touche la route (atterrissage d'un saut).
     const touchesGround = !LOW_PARTS.has(b.name);
-    world.createCollider(
+    carColliders.push(world.createCollider(
       RAPIER.ColliderDesc.cuboid(b.hx, b.hy, b.hz)
         .setTranslation(b.x, b.y, b.z)
         .setDensity(0)
         .setFriction(0.1)
         .setCollisionGroups(groups(CAR, touchesGround ? ALL : ALL & ~GROUND)),
       chassis,
-    );
+    ));
   }
   // Hitbox des roues : cylindres couchés, qui touchent murs et obstacles mais pas le sol
   // (le contact au sol reste celui des rayons de suspension).
   const tireRot = { x: 0, y: 0, z: Math.SQRT1_2, w: Math.SQRT1_2 }; // axe du cylindre : y → x
   WHEELS.forEach((w, i) => {
-    world.createCollider(
+    carColliders.push(world.createCollider(
       RAPIER.ColliderDesc.cylinder(TIRE_HALF_WIDTH[i], w.radius * 0.96)
         .setTranslation(w.x, w.yCenter, w.z)
         .setRotation(tireRot)
@@ -312,7 +334,7 @@ function buildSimulation(track: Track): Simulation {
         .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
         .setCollisionGroups(groups(CAR, ALL & ~GROUND)),
       chassis,
-    );
+    ));
   });
 
   // Véhicule à raycast : 4 roues, avant = +z
@@ -353,6 +375,26 @@ function buildSimulation(track: Track): Simulation {
       if (Math.abs(along) <= p.halfLength && Math.abs(across) <= p.halfWidth) return true;
     }
     return false;
+  }
+
+  /**
+   * Contre une bordure : on amortit fortement roulis et tangage (on garde le lacet). Un mur
+   * ne doit pas retourner la voiture, seulement la faire glisser.
+   */
+  function dampRoll() {
+    const q = chassis.rotation();
+    const up = rotateByQuat(q, 0, 1, 0);
+    const w = chassis.angvel();
+    const wUp = dot(w, up);
+    const k = 0.4;
+    chassis.setAngvel(
+      {
+        x: up.x * wUp + (w.x - up.x * wUp) * k,
+        y: up.y * wUp + (w.y - up.y * wUp) * k,
+        z: up.z * wUp + (w.z - up.z * wUp) * k,
+      },
+      true,
+    );
   }
 
   /** Normale moyenne de la route sous les roues en contact (à défaut, « haut » de la voiture). */
@@ -405,6 +447,15 @@ function buildSimulation(track: Track): Simulation {
 
     let contacts = 0;
     for (let i = 0; i < 4; i++) if (vehicle.wheelIsInContact(i)) contacts++;
+    // Contre une bordure ? (on glisse le long, voir plus bas)
+    let onBorder = false;
+    for (const c of carColliders) {
+      for (const b of borders) {
+        world.contactPair(c, b, (manifold) => {
+          if (manifold.numContacts() > 0) onBorder = true;
+        });
+      }
+    }
     const grounded = contacts >= 2;
 
     // Rapport engagé (sert à la pause de passage et à l'affichage)
@@ -460,6 +511,8 @@ function buildSimulation(track: Track): Simulation {
       if (input.throttle === 0 && !reversing) decel += T.coastDecel;
       // Plus la voiture est en travers, plus elle freine : rien à 0°, `driftDrag` à 90°, le double à 180°
       if (drifting) decel += T.driftDrag * (1 - Math.cos(slip));
+      // Frottement contre une bordure : on perd un peu de vitesse, sans être arrêté
+      if (onBorder) decel += T.borderScrape;
 
       // Boost : pousse vers l'avant
       if (onBoostPad(t.x, t.y, t.z)) boostTimer = T.boostDuration;
@@ -487,6 +540,10 @@ function buildSimulation(track: Track): Simulation {
         const rate = (T.driftAngleRate * Math.PI) / 180;
         yawRate = turn + steer * rate - T.driftAlign * angle;
         [vx, vz] = rotate(vx, vz, turn * STEP);
+      } else if (onBorder && speed > 3) {
+        // Contre une bordure, comme dans Trackmania : la voiture s'aligne sur la direction
+        // où elle glisse (le long de la bordure) au lieu de pousser contre elle.
+        yawRate = gripTurn + (fwdSpeed >= 0 ? slip : wrapAngle(slip - Math.PI)) * T.borderAlign;
       } else {
         yawRate += (gripTurn - yawRate) * (1 - Math.exp(-T.yawResponse * STEP));
         // La trajectoire rejoint le nez (ou l'arrière en marche arrière), dans la limite d'adhérence
@@ -524,6 +581,7 @@ function buildSimulation(track: Track): Simulation {
         },
         true,
       );
+      if (onBorder) dampRoll();
       const press = Math.min(T.downforce * speed * speed, T.downforceMax) * STEP;
       const lv = chassis.linvel();
       chassis.setLinvel({ x: lv.x - up.x * press, y: lv.y - up.y * press, z: lv.z - up.z * press }, true);
@@ -535,6 +593,7 @@ function buildSimulation(track: Track): Simulation {
       const level = cross(up, { x: 0, y: 1, z: 0 });
       const ka = T.airLevel * STEP;
       chassis.setAngvel({ x: w.x + level.x * ka, y: w.y + level.y * ka, z: w.z + level.z * ka }, true);
+      if (onBorder) dampRoll();
       chassis.setAngularDamping(T.airAngularDamping);
     }
     boostTimer = Math.max(0, boostTimer - STEP);
@@ -553,7 +612,9 @@ function buildSimulation(track: Track): Simulation {
       vehicle.setWheelSideFrictionStiffness(i, 0);
       vehicle.setWheelFrictionSlip(i, 0);
     }
-    vehicle.updateVehicle(STEP);
+    // Les rayons de suspension ne voient que la route, le sol et les obstacles : jamais les
+    // bordures, sinon les roues « monteraient » dessus.
+    vehicle.updateVehicle(STEP, undefined, groups(ALL, ~BORDER & 0xffff));
     world.step();
   }
 
@@ -571,5 +632,17 @@ function buildSimulation(track: Track): Simulation {
     return { speedKmh: speedKmh(), boost: boostTimer, drifting, slipDeg: (slip * 180) / Math.PI, gear };
   }
 
-  return { world, chassis, vehicle, props, step, free, speedKmh, telemetry };
+  function respawn(pose: Pose, speed: number) {
+    chassis.setTranslation({ x: pose.x, y: pose.y + CHASSIS_REST_HEIGHT + 0.05, z: pose.z }, true);
+    chassis.setRotation(yawQuat(pose.yaw), true);
+    chassis.setLinvel({ x: Math.sin(pose.yaw) * speed, y: 0, z: Math.cos(pose.yaw) * speed }, true);
+    chassis.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    drifting = false;
+    boostTimer = 0;
+    shiftTimer = 0;
+    yawRate = 0;
+    slip = 0;
+  }
+
+  return { world, chassis, vehicle, props, step, respawn, free, speedKmh, telemetry };
 }

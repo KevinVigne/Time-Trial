@@ -92,11 +92,14 @@ export interface HitBox {
  */
 const MODEL_HITBOXES = [
   // Pontons et capot moteur, entre les roues
-  { name: "pontons", minX: -0.51, maxX: 0.51, minY: 0.14, maxY: 0.6, minZ: -0.96, maxZ: 0.25 },
+  // Le bas de la coque est remonté (0,30 au lieu de 0,14 dans le fichier) : la coque ne
+  // touche la route qu'en fin de course de suspension (réception d'un saut), pas quand les
+  // virages relevés chargent la suspension.
+  { name: "pontons", minX: -0.51, maxX: 0.51, minY: 0.3, maxY: 0.6, minZ: -0.96, maxZ: 0.25 },
   // Boîte à air au-dessus du capot, derrière le pilote
   { name: "prise d'air", minX: -0.16, maxX: 0.16, minY: 0.6, maxY: 0.757, minZ: -0.75, maxZ: 0.3 },
   // Monocoque et cockpit
-  { name: "monocoque", minX: -0.25, maxX: 0.25, minY: 0.14, maxY: 0.62, minZ: 0.25, maxZ: 1.27 },
+  { name: "monocoque", minX: -0.25, maxX: 0.25, minY: 0.3, maxY: 0.62, minZ: 0.25, maxZ: 1.27 },
   // Nez, fin et bas
   { name: "nez", minX: -0.13, maxX: 0.13, minY: 0.18, maxY: 0.42, minZ: 1.27, maxZ: 2.13 },
   // Aileron avant : large et mince

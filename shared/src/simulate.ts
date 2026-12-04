@@ -20,9 +20,14 @@ import type { Track } from "./track";
 export function stepRun(physics: Physics, timer: RunTimer, command: CarInput): boolean {
   const before = timer.state.phase;
   if (before === "ready" && isIdleInput(command)) return false;
+  // Respawn : la voiture repart du dernier checkpoint ; le chrono, lui, continue.
+  if (command.respawn && before === "running") {
+    const { pose, speed } = timer.respawnPoint();
+    physics.respawn(pose, speed);
+  }
   physics.step(command);
   const p = physics.chassis.translation();
-  timer.step(command, p.x, p.z, p.y);
+  timer.step(command, p.x, p.z, p.y, physics.speedKmh() / 3.6);
   const after = timer.state.phase;
   return after === "running" || (before === "running" && after === "finished");
 }

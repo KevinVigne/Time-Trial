@@ -6,7 +6,7 @@ import { createPhysics, STEP, type CarInput, type Physics } from "../src/physics
 import { createTestTrack } from "../src/track.ts";
 
 const base = createTestTrack();
-const open = { ...base, walls: [], obstacles: [], boostPads: [] };
+const open = { ...base, bordered: false, obstacles: [], boostPads: [] };
 const fresh = () => createPhysics(open);
 const yawOf = (p: Physics) => {
   const q = p.chassis.rotation();

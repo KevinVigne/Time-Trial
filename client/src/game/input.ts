@@ -16,6 +16,9 @@ export class KeyboardInput {
   onToggleGhost: () => void = () => {};
   onChoosePseudo: () => void = () => {};
   onToggleTuning: () => void = () => {};
+  onCycleCamera: () => void = () => {};
+  /** Respawn demandé : transmis une seule fois, au prochain pas de physique. */
+  private respawnPending = false;
   /** Touches 0 à 9 (rangée du haut, quelle que soit la disposition du clavier, ou pavé numérique). */
   onDigit: (digit: number) => void = () => {};
   /** Quand c'est faux (saisie d'une nouvelle touche dans le menu), le clavier est ignoré. */
@@ -32,6 +35,8 @@ export class KeyboardInput {
         if (action === "ghost") this.onToggleGhost();
         if (action === "pseudo") this.onChoosePseudo();
         if (action === "tuning") this.onToggleTuning();
+        if (action === "camera") this.onCycleCamera();
+        if (action === "respawn") this.respawnPending = true;
         const digit = /^(?:Digit|Numpad)(\d)$/.exec(e.code);
         if (digit) this.onDigit(Number(digit[1]));
       }
@@ -44,6 +49,7 @@ export class KeyboardInput {
   /** Oublie les touches enfoncées (changement de touches, pause). */
   clear() {
     this.down.clear();
+    this.respawnPending = false;
   }
 
   private held(action: Parameters<KeyBindings["keys"]>[0]) {
@@ -53,10 +59,15 @@ export class KeyboardInput {
   read(): CarInput {
     const left = this.held("left");
     const right = this.held("right");
-    return {
+    const input: CarInput = {
       throttle: this.held("accelerate") ? 1 : 0,
       brake: this.held("brake") ? 1 : 0,
       steer: (left ? 1 : 0) - (right ? 1 : 0),
     };
+    if (this.respawnPending) {
+      input.respawn = true;
+      this.respawnPending = false;
+    }
+    return input;
   }
 }
