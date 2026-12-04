@@ -139,11 +139,15 @@ export function rng(seed: number) {
   };
 }
 
-/** Essences : sapin, sapin à étages, feuillu (formes dans `landscape.ts`). */
-export const TREE_TRUNK = [
-  { radius: 0.38, height: 2.2 },
-  { radius: 0.38, height: 2.2 },
-  { radius: 0.4, height: 3 },
+/**
+ * Partie solide de chaque essence (sapin, sapin à étages, feuillu ; formes dans
+ * `landscape.ts`) : pas seulement le tronc (40 cm), qui laissait passer la voiture sous le
+ * feuillage, mais un cylindre sous la ramure. On percute l'arbre qu'on voit.
+ */
+export const TREE_SOLID = [
+  { radius: 1.3, height: 6 },
+  { radius: 1.4, height: 6 },
+  { radius: 1.3, height: 6 },
 ] as const;
 
 export interface TreePlacement {

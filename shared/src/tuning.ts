@@ -47,7 +47,7 @@ const PARAMS = [
   { key: "borderJumpAngle", label: "Angle mini pour franchir une bordure (°)", group: "Châssis", min: 0, max: 90, step: 1, value: 30 },
   { key: "borderJumpLift", label: "Saut pour franchir une bordure (m/s vers le haut)", group: "Châssis", min: 0, max: 20, step: 0.5, value: 7 },
   { key: "borderJumpAngleMax", label: "Angle maxi pour franchir (au-delà : mur) (°)", group: "Châssis", min: 0, max: 90, step: 1, value: 60 },
-  { key: "grassGrip", label: "Adhérence dans l'herbe (× route)", group: "Châssis", min: 0.05, max: 1, step: 0.05, value: 0.35 },
+  { key: "grassGrip", label: "Adhérence dans l'herbe (× route)", group: "Châssis", min: 0.02, max: 1, step: 0.01, value: 0.12 },
   { key: "grassPower", label: "Accélération dans l'herbe (× route)", group: "Châssis", min: 0.1, max: 1, step: 0.05, value: 0.6 },
   { key: "grassDrag", label: "Frottement de l'herbe, 4 roues (m/s²)", group: "Châssis", min: 0, max: 30, step: 0.5, value: 3 },
   { key: "kerbDecel", label: "Freinage des vibreurs, 4 roues dessus (m/s²)", group: "Châssis", min: 0, max: 40, step: 0.5, value: 8 },

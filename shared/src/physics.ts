@@ -220,7 +220,7 @@ const LOW_PARTS = new Set(["aileron avant", "nez", "aileron arrière"]);
 
 export { GROUND_UNDER_ELEVATED } from "./track";
 import { GROUND_UNDER_ELEVATED } from "./track";
-import { TREE_TRUNK, decorFor, terrainGrid } from "./relief";
+import { TREE_SOLID, decorFor, terrainGrid } from "./relief";
 
 // Groupes de collision : les roues de la hitbox ignorent le sol.
 const GROUND = 0x0001;
@@ -254,7 +254,7 @@ interface Mesh {
 }
 const decorMeshCache = new WeakMap<Track, { trunks: Mesh; rocks: Mesh }>();
 
-/** Troncs (prismes à 6 pans, coiffés) et rochers du décor, en deux maillages. Mis en cache. */
+/** Arbres (prismes à 6 pans, coiffés, sous la ramure) et rochers du décor, en deux maillages. Mis en cache. */
 function decorMeshes(track: Track) {
   const cached = decorMeshCache.get(track);
   if (cached) return cached;
@@ -262,7 +262,7 @@ function decorMeshes(track: Track) {
   const tv: number[] = [];
   const ti: number[] = [];
   for (const t of decor.trees) {
-    const { radius, height } = TREE_TRUNK[t.model];
+    const { radius, height } = TREE_SOLID[t.model];
     const r = radius * t.scale;
     const top = t.y + height * t.scale;
     const base = tv.length / 3;

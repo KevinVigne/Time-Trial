@@ -334,6 +334,17 @@ section("Bordures, vibreurs et pentes");
     const road = await launch(0);
     const grass = await launch(14);
     check("dans l'herbe, la voiture accélère moins", grass.grass === 4 && grass.kmh < road.kmh * 0.8, `(${grass.kmh.toFixed(0)} contre ${road.kmh.toFixed(0)} km/h en 2 s)`);
+    // … et elle glisse : braquage à fond à 60 km/h
+    const p = await createPhysics(track);
+    const at = lateralPoint({ ...sp, x: sp.x + f.x * 40, z: sp.z + f.z * 40 }, 16);
+    p.respawn({ ...sp, x: at.x, y: 0, z: at.z }, 60 / 3.6);
+    let slide = 0;
+    for (let i = 0; i < 45; i++) {
+      p.step({ throttle: 1, brake: 0, steer: 1 });
+      slide = Math.max(slide, Math.abs(p.telemetry().slipDeg));
+    }
+    check("dans l'herbe, la voiture glisse en virage", slide > 20, `(jusqu'à ${slide.toFixed(0)}° de glisse à 60 km/h)`);
+    p.dispose();
   }
   {
     // Arbres solides : lancée droit sur un tronc, la voiture s'arrête net
@@ -350,7 +361,7 @@ section("Bordures, vibreurs et pentes");
       const t = p.chassis.translation();
       closest = Math.min(closest, Math.hypot(t.x - tree.x, t.z - tree.z));
     }
-    check("les arbres sont solides", closest > 1.5 && p.speedKmh() < 20, `(arrêtée à ${closest.toFixed(1)} m du tronc)`);
+    check("les arbres sont solides (sous la ramure, pas seulement le tronc)", closest > 2.2 && p.speedKmh() < 20, `(arrêtée à ${closest.toFixed(1)} m du tronc)`);
     p.dispose();
   }
   const headOn = await towardBorder(200, 80, 120);
