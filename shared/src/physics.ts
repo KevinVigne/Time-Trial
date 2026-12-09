@@ -46,8 +46,23 @@ export const NO_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0 };
 // La géométrie (châssis, position et rayon des roues) vient du modèle 3D : voir car-model.ts.
 // Les valeurs de conduite (moteur, direction, drift, suspension…) sont dans tuning.ts.
 const SUSPENSION_REST = 0.35;
-/** Contre une bordure : vitesse max (m/s) qui éloigne la voiture de la route. */
-const BORDER_MAX_LIFT = 1.5;
+/** Hauteur des murs au-dessus de la route (m) : au-dessus, une voiture en vol passe. */
+const WALL_HEIGHT = 2.2;
+/** Distance au mur (m) en deçà de laquelle la voiture « touche » (étincelles, réponse). */
+const WALL_TOUCH = 0.02;
+/**
+ * Points de la voiture testés contre les murs (repère de la voiture) : les coins de chaque
+ * boîte de collision et de chaque pneu.
+ */
+const CAR_POINTS: readonly V3[] = (() => {
+  const pts: V3[] = [];
+  const box = (x: number, y: number, z: number, hx: number, hy: number, hz: number) => {
+    for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) pts.push({ x: x + sx * hx, y: y + sy * hy, z: z + sz * hz });
+  };
+  for (const b of HITBOXES) box(b.x, b.y, b.z, b.hx, b.hy, b.hz);
+  WHEELS.forEach((w, i) => box(w.x, w.yCenter, w.z, TIRE_HALF_WIDTH[i], w.radius, w.radius));
+  return pts;
+})();
 /** Force max par roue (N) : de quoi porter ~20 g, jamais atteinte en pratique. */
 const SUSPENSION_MAX_FORCE = 50_000;
 
@@ -460,7 +475,8 @@ function buildSimulation(track: Track): Simulation {
         .setTranslation(b.x, b.y, b.z)
         .setDensity(0)
         .setFriction(0.1)
-        .setCollisionGroups(groups(CAR, touchesGround ? ALL : ALL & ~GROUND)),
+        // Les murs sont gérés à la main (wallContact) : Rapier ne les voit pas pour la voiture
+        .setCollisionGroups(groups(CAR, (touchesGround ? ALL : ALL & ~GROUND) & ~BORDER)),
       chassis,
     ));
   }
@@ -476,7 +492,7 @@ function buildSimulation(track: Track): Simulation {
         // Sans frottement : contre un mur, la roue glisse au lieu d'y grimper et de retourner la voiture
         .setFriction(0)
         .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
-        .setCollisionGroups(groups(CAR, ALL & ~GROUND)),
+        .setCollisionGroups(groups(CAR, ALL & ~GROUND & ~BORDER)),
       chassis,
     ));
   });
@@ -509,6 +525,20 @@ function buildSimulation(track: Track): Simulation {
   let slip = 0;
   let yawRate = 0;
   // --- Repère de la piste : herbe ---
+  /** Par échantillon : direction « gauche » et « haut » de la route (dévers compris). */
+  const sampleLeft: V3[] = [];
+  const sampleUp: V3[] = [];
+  track.samples.forEach((smp, i) => {
+    const p = lateralPoint(smp, 1);
+    const lx = p.x - smp.x;
+    const ly = p.y - smp.y;
+    const lz = p.z - smp.z;
+    const ll = Math.hypot(lx, ly, lz) || 1;
+    sampleLeft.push({ x: lx / ll, y: ly / ll, z: lz / ll });
+    const a = track.samples[Math.max(0, i - 1)];
+    const b = track.samples[Math.min(track.samples.length - 1, i + 1)];
+    sampleUp.push(roadNormal(a, b));
+  });
   /** Échantillon de la piste le plus proche de la voiture (suivi pas à pas). */
   let cursor = nearestSample(chassis.translation(), 0, track.samples.length);
   let grassWheels = 0;
@@ -554,6 +584,11 @@ function buildSimulation(track: Track): Simulation {
       if (track.bordered && (lat > hw + BORDER_WIDTH || cp.y < sample.y - lat * Math.abs(Math.sin(sample.bank)) - 1.5)) grassWheels++;
     }
   }
+
+  /** Rotation donnée par un choc contre un mur (rad/s, > 0 = vers la gauche), qui s'éteint vite. */
+  let wallSpin = 0;
+  /** Temps de glisse restant après un choc franc contre un mur (s). */
+  let wallSlide = 0;
 
   /** Vitesse dans le plan de la route au pas précédent (−1 : en l'air ou inconnue). */
   let lastPlanar = -1;
@@ -626,6 +661,81 @@ function buildSimulation(track: Track): Simulation {
   }
 
   /**
+   * Murs façon Trackmania, calculés à la main plutôt que par Rapier : contre un mur fait de
+   * triangles, Rapier accrochait les jonctions et figeait parfois la voiture plusieurs pas de
+   * suite (on n'avançait plus qu'à moitié en longeant un mur). Ici le mur est une limite
+   * latérale continue (bord de la route, jusqu'à 2,2 m de haut) :
+   *  - si un coin de la voiture la dépasse, la voiture est replacée ;
+   *  - la vitesse le long du mur est gardée entière (on glisse sans perte, on peut s'appuyer
+   *    sur le mur pour tourner : « wallbang ») ;
+   *  - la vitesse vers le mur rebondit vers la piste, d'autant moins que le choc est de face
+   *    (`wallBounce` × cos² de l'angle) : de face, arrêt quasi net ;
+   *  - un choc franc fait pivoter la voiture, nez vers la piste, en proportion de sa violence
+   *    (`wallSpin`), et la laisse glisser un instant (`wallSlideTime`). Aucun redressement
+   *    automatique sinon.
+   * Renvoie vrai si la voiture touche un mur.
+   */
+  function wallContact(t: V3, q: { x: number; y: number; z: number; w: number }) {
+    scrapePoint = null;
+    if (!track.bordered) return false;
+    const hw = track.width / 2;
+    // Côté du mur où est la voiture : sur la piste (repoussée vers l'intérieur) ou dehors,
+    // dans l'herbe (repoussée vers l'extérieur)
+    const outside = Math.abs(lateralOf(t)) > hw + BORDER_WIDTH / 2;
+    const face = outside ? hw + BORDER_WIDTH : hw; // face du mur côté voiture
+    let deepest = -WALL_TOUCH;
+    let wallSample = -1;
+    let wallSide = 1;
+    let point: V3 | null = null;
+    for (const c of CAR_POINTS) {
+      const r = rotateByQuat(q, c.x, c.y, c.z);
+      const p = { x: t.x + r.x, y: t.y + r.y, z: t.z + r.z };
+      const i = nearestSample(p, cursor - 6, cursor + 7);
+      const s = track.samples[i];
+      const dx = p.x - s.x;
+      const dy = p.y - s.y;
+      const dz = p.z - s.z;
+      const L = sampleLeft[i];
+      const N = sampleUp[i];
+      const lat = dx * L.x + dy * L.y + dz * L.z;
+      const h = dx * N.x + dy * N.y + dz * N.z;
+      // Au-dessus du mur (saut) ou déjà loin derrière : pas de contact
+      if (h > WALL_HEIGHT || h < -1.5) continue;
+      if (outside ? Math.abs(lat) < hw - 2.5 : Math.abs(lat) > hw + BORDER_WIDTH + 2.5) continue;
+      const pen = outside ? face - Math.abs(lat) : Math.abs(lat) - face;
+      if (pen > deepest) {
+        deepest = pen;
+        wallSample = i;
+        wallSide = lat >= 0 ? 1 : -1;
+        point = p;
+      }
+    }
+    if (wallSample < 0 || !point) return false;
+    scrapePoint = point;
+    // Normale du mur, vers la voiture (dans le plan de la route)
+    const L = sampleLeft[wallSample];
+    const k = outside ? wallSide : -wallSide;
+    const n = { x: k * L.x, y: k * L.y, z: k * L.z };
+    if (deepest > 0) {
+      chassis.setTranslation({ x: t.x + n.x * deepest, y: t.y + n.y * deepest, z: t.z + n.z * deepest }, true);
+    }
+    const v = chassis.linvel();
+    const vn = dot(v, n); // < 0 : la voiture va dans le mur
+    if (vn >= 0) return true;
+    const tv = { x: v.x - n.x * vn, y: v.y - n.y * vn, z: v.z - n.z * vn };
+    const along = Math.hypot(tv.x, tv.y, tv.z);
+    const cos2 = (along * along) / (along * along + vn * vn);
+    const bounce = -vn * T.wallBounce * cos2;
+    chassis.setLinvel({ x: tv.x + n.x * bounce, y: tv.y + n.y * bounce, z: tv.z + n.z * bounce }, true);
+    // Pivot au choc : seulement si le nez pointait vers le mur
+    const f = rotateByQuat(q, 0, 0, 1);
+    const into = -dot(f, n);
+    if (into > 0) wallSpin += (outside ? wallSide : -wallSide) * Math.min(4, -vn * T.wallSpin * into);
+    if (-vn > 3) wallSlide = T.wallSlideTime;
+    return true;
+  }
+
+  /**
    * Modèle de conduite « arcade » façon Trackmania : la vitesse et le lacet sont pilotés
    * directement, Rapier ne gère que la suspension, la gravité et les chocs.
    *  - accélération selon une courbe par vitesse, coupée un instant à chaque rapport ;
@@ -637,6 +747,9 @@ function buildSimulation(track: Track): Simulation {
     world.gravity = { x: 0, y: -T.gravity, z: 0 };
     const t = chassis.translation();
     const q = chassis.rotation();
+    trackContext(t);
+    // Murs : gérés ici, pas par Rapier (voir wallContact)
+    const onBorder = wallContact(t, q);
     const v = chassis.linvel();
     const w = chassis.angvel();
     // Repère de la voiture : tout se passe dans le plan de la route (pente et dévers
@@ -658,30 +771,8 @@ function buildSimulation(track: Track): Simulation {
 
     let contacts = 0;
     for (let i = 0; i < 4; i++) if (vehicle.wheelIsInContact(i)) contacts++;
-    // Contre une bordure ? (on glisse le long, voir plus bas)
-    let onBorder = false;
-    scrapePoint = null;
-    for (const c of carColliders) {
-      for (const b of borders) {
-        world.contactPair(c, b, (manifold, flipped) => {
-          if (manifold.numContacts() === 0) return;
-          onBorder = true;
-          // Point de frottement (étincelles, côté affichage) : point de contact du côté de la
-          // voiture, ramené dans le repère du monde
-          if (!scrapePoint) {
-            const local = flipped ? manifold.localContactPoint2(0) : manifold.localContactPoint1(0);
-            if (local) {
-              const ct = c.translation();
-              const p = rotateByQuat(c.rotation(), local.x, local.y, local.z);
-              scrapePoint = { x: ct.x + p.x, y: ct.y + p.y, z: ct.z + p.z };
-            }
-          }
-        });
-      }
-    }
     const grounded = contacts >= 2;
     airborne = contacts === 0;
-    trackContext(t);
 
     // Rapport engagé (sert à la pause de passage et à l'affichage)
     let newGear = 1;
@@ -722,9 +813,7 @@ function buildSimulation(track: Track): Simulation {
       // Changement de pente ou de dévers : le choc contre la route prend de la vitesse dans le
       // plan de la route. Comme dans Trackmania, on la rend : on compare à la vitesse du pas
       // précédent (gravité comprise) et on rend la perte, jusqu'à `surfaceFollow` × la vitesse.
-      // Contre une bordure, on rend aussi la perte d'un frôlement (`borderKeep`) : on glisse le
-      // long presque sans perte, mais un choc franc (grosse perte) coûte toujours. Contre un
-      // obstacle, rien n'est rendu.
+      // Contre un mur (réponse déjà calculée par wallResponse) ou un obstacle, rien n'est rendu.
       if (lastPlanar > 1 && contacts >= (landing ? 2 : 3) && !hitProp() && speed > 1) {
         const gx = -T.gravity * left.y;
         const gz = -T.gravity * fwd.y;
@@ -733,7 +822,8 @@ function buildSimulation(track: Track): Simulation {
           const loss = expected - speed;
           // Réception d'un saut : la vitesse dans le plan de la route est gardée (seule la
           // part verticale du choc est perdue), sauf réception de travers ou contre un mur.
-          const cap = landing ? T.landingKeep : onBorder ? T.borderKeep : T.surfaceFollow;
+          // Contre un mur, rien n'est rendu : sa réponse est déjà calculée (wallResponse)
+          const cap = landing ? T.landingKeep : onBorder ? 0 : T.surfaceFollow;
           // Choc franc (perte au-delà du plafond) : rien n'est rendu
           const restored = loss <= cap * expected ? expected : speed;
           vx *= restored / speed;
@@ -761,7 +851,6 @@ function buildSimulation(track: Track): Simulation {
       // Plus la voiture est en travers, plus elle freine : rien à 0°, `driftDrag` à 90°, le double à 180°
       if (drifting) decel += T.driftDrag * (1 - Math.cos(slip));
       // Frottement contre une bordure : on perd un peu de vitesse, sans être arrêté
-      if (onBorder) decel += T.borderScrape;
       // Herbe : un peu de frottement en plus
       if (grassWheels > 0) decel += (T.grassDrag * grassWheels) / 4;
 
@@ -796,10 +885,6 @@ function buildSimulation(track: Track): Simulation {
         const rate = (T.driftAngleRate * Math.PI) / 180;
         yawRate = turn + steer * rate - T.driftAlign * angle;
         [vx, vz] = rotate(vx, vz, turn * STEP);
-      } else if (onBorder && speed > 3) {
-        // Contre une bordure, comme dans Trackmania : la voiture s'aligne sur la direction
-        // où elle glisse (le long de la bordure) au lieu de pousser contre elle.
-        yawRate = gripTurn + (fwdSpeed >= 0 ? slip : wrapAngle(slip - Math.PI)) * T.borderAlign;
       } else {
         yawRate += (gripTurn - yawRate) * (1 - Math.exp(-T.yawResponse * STEP));
         // La trajectoire rejoint le nez (ou l'arrière en marche arrière), dans la limite d'adhérence
@@ -809,7 +894,10 @@ function buildSimulation(track: Track): Simulation {
           const velSlip = wrapAngle(Math.atan2(vx, vz) - carYaw);
           const toward = fwdSpeed >= 0 ? -velSlip : wrapAngle(Math.PI - velSlip);
           // Herbe : moins d'adhérence, la voiture glisse (façon Trackmania)
-          const grip = T.gripAccel * (1 - (grassWheels / 4) * (1 - T.grassGrip));
+          // Juste après un choc franc contre un mur, la voiture glisse un instant (le rebond
+          // s'exprime) avant de retrouver son adhérence
+          const afterWall = wallSlide > 0 ? 0.15 : 1;
+          const grip = T.gripAccel * (1 - (grassWheels / 4) * (1 - T.grassGrip)) * afterWall;
           const maxTurn = (grip / speed) * STEP;
           [vx, vz] = rotate(vx, vz, Math.max(-maxTurn, Math.min(maxTurn, toward)));
         }
@@ -833,9 +921,9 @@ function buildSimulation(track: Track): Simulation {
       const k = T.roadAlign;
       chassis.setAngvel(
         {
-          x: perp.x * ROLL_KEEP + align.x * k + up.x * yawRate,
-          y: perp.y * ROLL_KEEP + align.y * k + up.y * yawRate,
-          z: perp.z * ROLL_KEEP + align.z * k + up.z * yawRate,
+          x: perp.x * ROLL_KEEP + align.x * k + up.x * (yawRate + wallSpin),
+          y: perp.y * ROLL_KEEP + align.y * k + up.y * (yawRate + wallSpin),
+          z: perp.z * ROLL_KEEP + align.z * k + up.z * (yawRate + wallSpin),
         },
         true,
       );
@@ -894,21 +982,10 @@ function buildSimulation(track: Track): Simulation {
     // Les rayons de suspension ne voient que la route, le sol et les obstacles : jamais les
     // bordures, sinon les roues « monteraient » dessus.
     vehicle.updateVehicle(STEP, undefined, groups(ALL, ~BORDER & 0xffff));
-    // Contre une bordure, le choc ne fait pas décoller : les parties inclinées de la coque
-    // (nez, ailerons) changeaient un choc de biais à grande vitesse en saut de plusieurs
-    // mètres, assez pour passer par-dessus la bordure. La vitesse qui éloigne de la route
-    // est plafonnée.
-    if (onBorder && track.bordered) {
-      const i = cursor;
-      const n = roadNormal(track.samples[Math.max(0, i - 1)], track.samples[Math.min(track.samples.length - 1, i + 1)]);
-      const bv = chassis.linvel();
-      const away = dot(bv, n) - BORDER_MAX_LIFT;
-      if (away > 0) chassis.setLinvel({ x: bv.x - n.x * away, y: bv.y - n.y * away, z: bv.z - n.z * away }, true);
-    }
-    // Détection des chocs anticipée sur au moins deux pas de déplacement : à 400 km/h, la
-    // voiture avance de près de 2 m par pas.
-    const lv = chassis.linvel();
-    chassis.setSoftCcdPrediction(Math.max(2, Math.hypot(lv.x, lv.y, lv.z) * STEP * 2.5));
+    // Les murs sont gérés à la main (wallContact) : plus besoin d'anticiper les chocs au-delà
+    // du réglage de base.
+    wallSpin *= Math.exp(-8 * STEP);
+    wallSlide = Math.max(0, wallSlide - STEP);
     world.step();
   }
 
@@ -938,6 +1015,8 @@ function buildSimulation(track: Track): Simulation {
     boostTimer = 0;
     shiftTimer = 0;
     yawRate = 0;
+    wallSpin = 0;
+    wallSlide = 0;
     slip = 0;
   }
 
