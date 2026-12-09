@@ -1,10 +1,11 @@
 import { GEAR_SHIFTS_KMH, type CarInput, type Telemetry } from "@time-trial/shared/physics";
+import { F1Engine } from "./f1-engine";
 
 /**
  * Son de la voiture, entièrement synthétisé avec Web Audio : aucun fichier à charger.
  *
- *  - moteur : trois oscillateurs (fondamentale, octave, sous-octave) saturés puis filtrés ;
- *    le régime monte dans chaque rapport et retombe au passage du suivant ;
+ *  - moteur : V6 turbo hybride de F1 actuelle (f1-engine.ts) ; le régime monte dans chaque
+ *    rapport et retombe peu au passage du suivant (rapports serrés) ;
  *  - pneus : bruit filtré en bande étroite, selon la glisse (drift, freinage, dérapage) ;
  *  - vent : bruit grave qui monte avec la vitesse, renforcé par le boost ;
  *  - choc : courte bouffée de bruit quand la vitesse chute d'un coup (mur, obstacle).
@@ -27,22 +28,10 @@ function noiseBuffer(ctx: AudioContext, seconds = 2) {
   return buffer;
 }
 
-function distortionCurve(amount: number) {
-  const n = 1024;
-  const curve = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const x = (i * 2) / n - 1;
-    curve[i] = ((1 + amount) * x) / (1 + amount * Math.abs(x));
-  }
-  return curve;
-}
 
 interface Nodes {
   ctx: AudioContext;
   master: GainNode;
-  engineOsc: OscillatorNode[];
-  engineFilter: BiquadFilterNode;
-  engineGain: GainNode;
   tyreFilter: BiquadFilterNode;
   tyreGain: GainNode;
   windFilter: BiquadFilterNode;
@@ -63,6 +52,8 @@ export class CarAudio {
   private lastImpact = 0;
   private wasBoosting = false;
   private airTime = 0;
+  private engine: F1Engine | null = null;
+  private lastGear = 0;
 
   constructor() {
     try {
@@ -128,35 +119,9 @@ export class CarAudio {
     const comp = ctx.createDynamicsCompressor();
     master.connect(comp).connect(ctx.destination);
 
-    // Moteur
-    const engineGain = ctx.createGain();
-    engineGain.gain.value = 0;
-    const engineFilter = ctx.createBiquadFilter();
-    engineFilter.type = "lowpass";
-    engineFilter.Q.value = 2;
-    const shaper = ctx.createWaveShaper();
-    shaper.curve = distortionCurve(6);
-    shaper.oversample = "2x";
-    const mix = ctx.createGain();
-    mix.gain.value = 0.35;
-    const engineOsc = (
-      [
-        ["sawtooth", 1, 0.6],
-        ["square", 2, 0.25],
-        ["sawtooth", 0.5, 0.5],
-      ] as const
-    ).map(([type, , level]) => {
-      const osc = ctx.createOscillator();
-      osc.type = type;
-      const g = ctx.createGain();
-      g.gain.value = level;
-      osc.connect(g).connect(mix);
-      osc.start();
-      return osc;
-    });
-    mix.connect(shaper).connect(engineFilter).connect(engineGain).connect(master);
-
     const noise = noiseBuffer(ctx);
+    // Moteur : V6 turbo hybride (voir f1-engine.ts)
+    this.engine = new F1Engine(ctx, master, noise);
     const loopNoise = () => {
       const src = ctx.createBufferSource();
       src.buffer = noise;
@@ -208,9 +173,6 @@ export class CarAudio {
     this.nodes = {
       ctx,
       master,
-      engineOsc,
-      engineFilter,
-      engineGain,
       tyreFilter,
       tyreGain,
       windFilter,
@@ -232,18 +194,18 @@ export class CarAudio {
     // Régime : position de la vitesse dans le rapport engagé, plus un peu de gaz à l'arrêt
     const g = Math.min(Math.max(tel.gear, 1), GEAR_TOP.length) - 1;
     const inGear = (kmh - GEAR_BOTTOM[g]) / (GEAR_TOP[g] - GEAR_BOTTOM[g]);
-    const floor = g === 0 ? 0.12 : 0.45; // après un passage, le régime retombe à ~45 %
+    const floor = g === 0 ? 0.05 : 0.6; // rapports serrés d'une F1 : le régime retombe peu
     let target = floor + (1 - floor) * Math.min(1, Math.max(0, inGear));
     if (kmh < 5 && input.throttle > 0) target = Math.max(target, 0.35); // ça rugit au départ
     this.rpm += (target - this.rpm) * (1 - Math.exp(-14 * dt));
 
-    const freq = 55 + this.rpm * 330;
-    n.engineOsc[0].frequency.setTargetAtTime(freq, now, 0.02);
-    n.engineOsc[1].frequency.setTargetAtTime(freq * 2.005, now, 0.02);
-    n.engineOsc[2].frequency.setTargetAtTime(freq * 0.5, now, 0.02);
+    // Passage de rapport (montée ou rétrogradage)
+    if (tel.gear !== this.lastGear) {
+      if (this.lastGear > 0) this.engine?.shift(tel.gear > this.lastGear);
+      this.lastGear = tel.gear;
+    }
     const onThrottle = input.throttle > 0 || tel.boost > 0;
-    n.engineFilter.frequency.setTargetAtTime((onThrottle ? 900 : 450) + this.rpm * (onThrottle ? 3200 : 1200), now, 0.05);
-    n.engineGain.gain.setTargetAtTime(onThrottle ? 0.32 : 0.16, now, 0.08);
+    this.engine?.update(this.rpm, onThrottle ? Math.max(input.throttle, tel.boost > 0 ? 1 : 0) : 0, dt);
 
     // Pneus : drift, freinage appuyé, dérapage
     const slip = Math.abs(tel.slipDeg);
@@ -290,6 +252,8 @@ export class CarAudio {
 
   /** Remise à zéro (retry) : pas de choc parce que la vitesse retombe à 0. */
   reset() {
+    this.engine?.silence();
+    this.lastGear = 0;
     this.wasBoosting = false;
     this.airTime = 0;
     this.lastSpeed = 0;
