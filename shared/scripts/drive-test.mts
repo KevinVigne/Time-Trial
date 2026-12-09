@@ -374,6 +374,49 @@ section("Bordures, vibreurs et pentes");
     check("les arbres sont solides (sous la ramure, pas seulement le tronc)", closest > 2.2 && p.speedKmh() < 20, `(arrêtée à ${closest.toFixed(1)} m du tronc)`);
     p.dispose();
   }
+  {
+    // Murs façon Trackmania : on longe sans blocage, la perte dépend de l'angle, on rebondit
+    const sp = track.spawn;
+    const l = leftOf(sp.yaw);
+    const f = forwardOf(sp.yaw);
+    async function hit(deg: number, frames: number, input: CarInput) {
+      const p = await createPhysics(track);
+      p.respawn({ ...sp, yaw: sp.yaw + (deg * Math.PI) / 180, x: sp.x + f.x * 40, z: sp.z + f.z * 40 }, 200 / 3.6);
+      const r = { before: 0, after: 0, hitAt: -1, minLatAfter: Infinity, maxLatAtHit: 0, travelled: 0, expected: 0 };
+      let prev = p.chassis.translation();
+      for (let i = 0; i < frames; i++) {
+        const v0 = p.speedKmh();
+        p.step(input);
+        const t = p.chassis.translation();
+        const lat = Math.abs((t.x - sp.x) * l.x + (t.z - sp.z) * l.z);
+        if (r.hitAt < 0 && p.telemetry().scrapePoint) {
+          r.hitAt = i;
+          r.before = v0;
+          r.maxLatAtHit = lat;
+        }
+        if (r.hitAt >= 0) {
+          if (i === r.hitAt + 20) r.after = p.speedKmh();
+          if (i > r.hitAt && i <= r.hitAt + 12) r.minLatAfter = Math.min(r.minLatAfter, lat);
+          if (i > r.hitAt + 10) {
+            r.travelled += Math.hypot(t.x - prev.x, t.z - prev.z);
+            r.expected += (p.speedKmh() / 3.6) * (1 / 60);
+          }
+        }
+        prev = t;
+      }
+      p.dispose();
+      return r;
+    }
+    const slide = await hit(8, 200, GO);
+    check("le long d'un mur, la voiture avance à sa vitesse (pas d'accroche)", slide.travelled > slide.expected * 0.97, `(${slide.travelled.toFixed(0)} m pour ${slide.expected.toFixed(0)} attendus)`);
+    const coast = { throttle: 0, brake: 0, steer: 0 };
+    const h30 = await hit(30, 60, coast);
+    const h45 = await hit(45, 60, coast);
+    const h88 = await hit(88, 60, coast);
+    check("la perte au choc dépend de l'angle", h30.after > h45.after && h45.after > h88.after && h30.after / h30.before > 0.8, `(30° : ${h30.after.toFixed(0)}, 45° : ${h45.after.toFixed(0)}, 88° : ${h88.after.toFixed(0)} km/h, depuis 200)`);
+    check("de face, arrêt quasi net", h88.after < 20, `(${h88.after.toFixed(0)} km/h)`);
+    check("au choc, la voiture rebondit vers la piste", h30.maxLatAtHit - h30.minLatAfter > 0.3, `(${(h30.maxLatAtHit - h30.minLatAfter).toFixed(2)} m)`);
+  }
   const headOn = await towardBorder(200, 80, 120);
   check("de face : mur, on ne reste pas à cheval sur la bordure", headOn.lat < track.width / 2);
 
