@@ -14,9 +14,9 @@ import { resetTuning, tuning } from "../src/tuning.ts";
 import { RunTimer, formatTime, gateCrossing } from "../src/timing.ts";
 import { ReplayPlayer, ReplayRecorder, isReplay, quantizeInput, type Replay } from "../src/replay.ts";
 import { simulateRun, stepRun } from "../src/simulate.ts";
-import { createRelief, decorFor } from "../src/relief.ts";
+import { TREE_SOLID, createRelief, decorFor } from "../src/relief.ts";
 import { physicsVersion } from "../src/version.ts";
-import { autopilot, playLap as playLapOn, type LapOptions } from "../src/testing/autopilot.ts";
+import { autopilot, playLap as playLapOn, trackVia, type LapOptions } from "../src/testing/autopilot.ts";
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = "") {
@@ -359,7 +359,8 @@ section("Bordures, vibreurs et pentes");
   {
     // Arbres solides : lancée droit sur un tronc, la voiture s'arrête net
     const relief = createRelief(track);
-    const tree = decorFor(track).trees[0];
+    // L'arbre le plus proche de la piste : terrain plat, choc de face
+    const tree = decorFor(track).trees.reduce((a, b) => (relief.distance(b.x, b.z) < relief.distance(a.x, a.z) ? b : a));
     const yaw = 0.3;
     const x = tree.x - Math.sin(yaw) * 8;
     const z = tree.z - Math.cos(yaw) * 8;
@@ -371,7 +372,7 @@ section("Bordures, vibreurs et pentes");
       const t = p.chassis.translation();
       closest = Math.min(closest, Math.hypot(t.x - tree.x, t.z - tree.z));
     }
-    check("les arbres sont solides (sous la ramure, pas seulement le tronc)", closest > 2.2 && p.speedKmh() < 20, `(arrêtée à ${closest.toFixed(1)} m du tronc)`);
+    check("les arbres sont solides (sous la ramure, pas seulement le tronc)", closest > TREE_SOLID[tree.model].radius * tree.scale && p.speedKmh() < 20, `(arrêtée à ${closest.toFixed(1)} m du tronc)`);
     p.dispose();
   }
   {
@@ -453,6 +454,23 @@ section("Bordures, vibreurs et pentes");
   const flat = await coastOn(track, 60);
   const uphill = await coastOn(lac, 400);
   check("une montée ralentit à peine (façon Trackmania)", uphill - flat < 2.5, `(${(uphill - flat).toFixed(1)} km/h de plus qu'à plat en 1 s)`);
+}
+
+section("Raccourcis de First Steps");
+{
+  const base = await playLapOn(track);
+  const baseMs = base.state.lastRunMs ?? Infinity;
+  for (let b = 0; b < track.branches.length; b++) {
+    const r = await playLapOn(track, { path: trackVia(track, b) });
+    const ms = r.state.lastRunMs ?? Infinity;
+    check(
+      `${track.branches[b].name} : tour valide et plus rapide`,
+      r.state.phase === "finished" && ms < baseMs - 150,
+      `(${formatTime(ms)} contre ${formatTime(baseMs)})`,
+    );
+    const again = await simulateRun(track, r.replay);
+    check(`${track.branches[b].name} : rejeu exact`, again.finished && again.timeMs === ms);
+  }
 }
 
 section("Respawn au dernier checkpoint");

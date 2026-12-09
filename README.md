@@ -82,6 +82,15 @@ Les murs sont calculés à la main (`wallContact` dans `shared/src/physics.ts`) 
 
 **Relief dans le moteur** : chaque segment de circuit peut monter ou descendre (`rise`, pente adoucie ou cassure nette avec `linear`) et les virages être relevés (`bank`). Les bordures suivent la pente et le dévers ; la route en relief a sa propre surface physique (le sol plat est descendu à −3 m) ; les portes ne comptent qu'à hauteur de route (passer sous un pont ne valide pas le checkpoint du dessus). La conduite se calcule dans le plan de la route, et la voiture reste collée au revêtement (alignement sur la normale de la route, appui aérodynamique, remise à plat en l'air).
 
+## Raccourcis
+
+First Steps a deux raccourcis, chacun entre deux checkpoints (on ne peut pas sauter de checkpoint) :
+
+- **Allée de la chicane** (visible) : une allée droite et étroite (8 m) qui file tout droit à travers la chicane de la première moitié, quand la piste part en S. Environ 1,2 s de gagné, à condition de viser juste l'entrée.
+- **Voie cachée** (secrète) : une voie de terre de 6 m, sans marquage, derrière le mur extérieur de la ligne droite du slalom (seconde moitié). On y entre par une ouverture dans le mur juste après le passage de mi-parcours, on file sur trois boosts et on ressort plus loin. Environ 0,3 s de gagné.
+
+Côté code, un raccourci est un **embranchement** (`Branch` dans `shared/src/track.ts`) : une courbe lisse (Hermite) entre deux points de la piste, avec sa largeur, son revêtement et ses boosts. Les murs sont le bord de l'ensemble des routes : la piste et ses embranchements. Là où deux routes se recouvrent, les bordures s'interrompent (`borderRuns`), et la physique (`wallContact`) ne bloque un coin de la voiture que s'il sort de toutes les routes. Le décor reste plat et dégagé autour des raccourcis. Les tests font le tour par chaque raccourci : tour valide, plus rapide, rejeu exact.
+
 ## Respawn et caméras
 
 **Respawn** (Retour arrière ou Entrée) : comme dans Trackmania 2020, la voiture repart du dernier checkpoint franchi, avec la vitesse qu'elle avait en le passant (avant le premier checkpoint : retour au départ, arrêté). Le chrono continue. Le respawn est enregistré dans le rejeu (la valeur 255 de l'octet de direction, libre jusqu'ici : le format reste à 3 octets par pas), donc le serveur et les fantômes le rejouent à l'identique.

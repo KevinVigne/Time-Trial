@@ -6,6 +6,9 @@ import {
   roadNormal,
   leftOf,
   ribbon,
+  roadFrame,
+  roadsOf,
+  borderRuns,
   type Obstacle,
   type Pose,
   type Track,
@@ -314,6 +317,11 @@ function decorMeshes(track: Track) {
   return meshes;
 }
 
+/** Produit vectoriel. */
+function crossV(a: V3, b: V3): V3 {
+  return { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x };
+}
+
 /** Quaternion d'angles d'Euler dans l'ordre XYZ (celui de three.js par défaut). */
 function eulerXYZ(x: number, y: number, z: number) {
   const c1 = Math.cos(x / 2);
@@ -382,19 +390,23 @@ function buildSimulation(track: Track): Simulation {
 
   // Bordures : deux rubans continus (face inclinée, dessus, flanc), sans frottement pour
   // qu'on glisse le long au lieu d'accrocher. Leurs poignées servent à détecter le contact.
-  const borders: RAPIER.Collider[] = [];
+  // Murs physiques (pour les obstacles mobiles : la voiture, elle, est gérée par wallContact),
+  // interrompus là où un embranchement s'ouvre
+  const roads = roadsOf(track);
   if (track.bordered) {
-    for (const side of [1, -1] as const) {
-      const { vertices, indices } = ribbon(track.samples, BORDER_COLLIDER_PROFILE, side, track.width / 2);
-      borders.push(
-        world.createCollider(
-          RAPIER.ColliderDesc.trimesh(new Float32Array(vertices), new Uint32Array(indices), RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES)
-            .setFriction(0)
-            .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
-            .setRestitution(0)
-            .setCollisionGroups(groups(BORDER, ALL)),
-        ),
-      );
+    for (const road of roads) {
+      for (const side of [1, -1] as const) {
+        for (const [a, b] of borderRuns(roads, road, side)) {
+          const { vertices, indices } = ribbon(road.samples.slice(a, b + 1), BORDER_COLLIDER_PROFILE, side, road.halfWidth);
+          world.createCollider(
+            RAPIER.ColliderDesc.trimesh(new Float32Array(vertices), new Uint32Array(indices), RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES)
+              .setFriction(0)
+              .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
+              .setRestitution(0)
+              .setCollisionGroups(groups(BORDER, ALL)),
+          );
+        }
+      }
     }
   }
 
@@ -525,19 +537,23 @@ function buildSimulation(track: Track): Simulation {
   let slip = 0;
   let yawRate = 0;
   // --- Repère de la piste : herbe ---
-  /** Par échantillon : direction « gauche » et « haut » de la route (dévers compris). */
-  const sampleLeft: V3[] = [];
-  const sampleUp: V3[] = [];
-  track.samples.forEach((smp, i) => {
-    const p = lateralPoint(smp, 1);
-    const lx = p.x - smp.x;
-    const ly = p.y - smp.y;
-    const lz = p.z - smp.z;
-    const ll = Math.hypot(lx, ly, lz) || 1;
-    sampleLeft.push({ x: lx / ll, y: ly / ll, z: lz / ll });
-    const a = track.samples[Math.max(0, i - 1)];
-    const b = track.samples[Math.min(track.samples.length - 1, i + 1)];
-    sampleUp.push(roadNormal(a, b));
+  /** Par route et par échantillon : direction « gauche » de la route (dévers compris). */
+  const roadLeft: V3[][] = roads.map((road) =>
+    road.samples.map((smp) => {
+      const p = lateralPoint(smp, 1);
+      const l = Math.hypot(p.x - smp.x, p.y - smp.y, p.z - smp.z) || 1;
+      return { x: (p.x - smp.x) / l, y: (p.y - smp.y) / l, z: (p.z - smp.z) / l };
+    }),
+  );
+  /** Emprise de chaque embranchement (recherche rapide), marge comprise. */
+  const roadBoxes = roads.map((road) => {
+    const m = road.halfWidth + BORDER_WIDTH + 4;
+    return {
+      minX: Math.min(...road.samples.map((p) => p.x)) - m,
+      maxX: Math.max(...road.samples.map((p) => p.x)) + m,
+      minZ: Math.min(...road.samples.map((p) => p.z)) - m,
+      maxZ: Math.max(...road.samples.map((p) => p.z)) + m,
+    };
   });
   /** Échantillon de la piste le plus proche de la voiture (suivi pas à pas). */
   let cursor = nearestSample(chassis.translation(), 0, track.samples.length);
@@ -572,18 +588,39 @@ function buildSimulation(track: Track): Simulation {
   /** Où est la voiture dans le repère de la piste (herbe). */
   function trackContext(t: V3) {
     cursor = nearestSample(t, cursor - 8, cursor + 9);
-    const hw = track.width / 2;
-    // Herbe (hors piste, ou sous une portion surélevée) : roues au sol qui y sont
+    // Herbe (hors de toute route, ou sous une portion surélevée) : roues au sol qui y sont
     grassWheels = 0;
-    const sample = track.samples[cursor];
+    if (!track.bordered) return;
     for (let i = 0; i < 4; i++) {
       if (!vehicle.wheelIsInContact(i)) continue;
       const cp = vehicle.wheelContactPoint(i);
       if (!cp) continue;
-      const lat = Math.abs(lateralOf(cp));
-      if (track.bordered && (lat > hw + BORDER_WIDTH || cp.y < sample.y - lat * Math.abs(Math.sin(sample.bank)) - 1.5)) grassWheels++;
+      if (!onRoad(cp)) grassWheels++;
     }
   }
+
+  /** Repère d'un point par rapport à une route (null : loin de cet embranchement). */
+  function frameOn(r: number, p: V3) {
+    const road = roads[r];
+    if (r === 0) return roadFrame(road, p.x, p.y, p.z, cursor - 10, cursor + 11, true);
+    const box = roadBoxes[r];
+    if (p.x < box.minX || p.x > box.maxX || p.z < box.minZ || p.z > box.maxZ) return null;
+    const f = roadFrame(road, p.x, p.y, p.z);
+    return f.inLength ? f : null;
+  }
+
+  /**
+   * Le point est-il sur une route (piste ou embranchement) ? À hauteur de son revêtement si
+   * `level`, sinon n'importe où au-dessus (une voiture en plein saut reste « sur la piste »).
+   */
+  function onRoad(p: V3, level = true) {
+    for (let r = 0; r < roads.length; r++) {
+      const f = frameOn(r, p);
+      if (f && Math.abs(f.lat) <= roads[r].halfWidth && f.h > -1.5 && (!level || f.h < WALL_HEIGHT)) return true;
+    }
+    return false;
+  }
+
 
   /** Rotation donnée par un choc contre un mur (rad/s, > 0 = vers la gauche), qui s'éteint vite. */
   let wallSpin = 0;
@@ -678,44 +715,53 @@ function buildSimulation(track: Track): Simulation {
   function wallContact(t: V3, q: { x: number; y: number; z: number; w: number }) {
     scrapePoint = null;
     if (!track.bordered) return false;
-    const hw = track.width / 2;
-    // Côté du mur où est la voiture : sur la piste (repoussée vers l'intérieur) ou dehors,
-    // dans l'herbe (repoussée vers l'extérieur)
-    const outside = Math.abs(lateralOf(t)) > hw + BORDER_WIDTH / 2;
-    const face = outside ? hw + BORDER_WIDTH : hw; // face du mur côté voiture
+    // La voiture est-elle sur une route (repoussée vers l'intérieur des routes) ou dehors, dans
+    // l'herbe (repoussée vers l'extérieur) ? Les murs sont le bord de l'ensemble des routes :
+    // là où un embranchement s'ouvre, il n'y a pas de mur.
+    const outside = !onRoad(t, false);
     let deepest = -WALL_TOUCH;
-    let wallSample = -1;
-    let wallSide = 1;
+    let push: V3 | null = null;
     let point: V3 | null = null;
     for (const c of CAR_POINTS) {
-      const r = rotateByQuat(q, c.x, c.y, c.z);
-      const p = { x: t.x + r.x, y: t.y + r.y, z: t.z + r.z };
-      const i = nearestSample(p, cursor - 6, cursor + 7);
-      const s = track.samples[i];
-      const dx = p.x - s.x;
-      const dy = p.y - s.y;
-      const dz = p.z - s.z;
-      const L = sampleLeft[i];
-      const N = sampleUp[i];
-      const lat = dx * L.x + dy * L.y + dz * L.z;
-      const h = dx * N.x + dy * N.y + dz * N.z;
-      // Au-dessus du mur (saut) ou déjà loin derrière : pas de contact
-      if (h > WALL_HEIGHT || h < -1.5) continue;
-      if (outside ? Math.abs(lat) < hw - 2.5 : Math.abs(lat) > hw + BORDER_WIDTH + 2.5) continue;
-      const pen = outside ? face - Math.abs(lat) : Math.abs(lat) - face;
-      if (pen > deepest) {
-        deepest = pen;
-        wallSample = i;
-        wallSide = lat >= 0 ? 1 : -1;
+      const rr = rotateByQuat(q, c.x, c.y, c.z);
+      const p = { x: t.x + rr.x, y: t.y + rr.y, z: t.z + rr.z };
+      let inside = false;
+      let pen = Infinity; // dedans : distance au bord de route le plus proche
+      let penOut = -Infinity; // dehors : profondeur dans le mur le plus enfoncé
+      let dir: V3 | null = null;
+      let dirOut: V3 | null = null;
+      for (let r = 0; r < roads.length; r++) {
+        const f = frameOn(r, p);
+        // Au-dessus du mur (saut) ou bien en dessous : pas de contact
+        if (!f || f.h > WALL_HEIGHT || f.h < -1.5) continue;
+        const hw = roads[r].halfWidth;
+        const a = Math.abs(f.lat);
+        if (a <= hw) {
+          inside = true;
+          if (!outside) break;
+        }
+        const L = roadLeft[r][f.index];
+        const sgn = f.lat >= 0 ? 1 : -1;
+        if (!outside && a - hw < pen && a - hw < BORDER_WIDTH + 2.5) {
+          pen = a - hw;
+          dir = { x: -sgn * L.x, y: -sgn * L.y, z: -sgn * L.z };
+        }
+        if (outside && a < hw + BORDER_WIDTH && hw + BORDER_WIDTH - a > penOut) {
+          penOut = hw + BORDER_WIDTH - a;
+          dirOut = { x: sgn * L.x, y: sgn * L.y, z: sgn * L.z };
+        }
+      }
+      const depth = outside ? penOut : inside ? -Infinity : pen;
+      const d = outside ? dirOut : dir;
+      if (d && depth > deepest) {
+        deepest = depth;
+        push = d;
         point = p;
       }
     }
-    if (wallSample < 0 || !point) return false;
+    if (!push || !point) return false;
     scrapePoint = point;
-    // Normale du mur, vers la voiture (dans le plan de la route)
-    const L = sampleLeft[wallSample];
-    const k = outside ? wallSide : -wallSide;
-    const n = { x: k * L.x, y: k * L.y, z: k * L.z };
+    const n = push; // normale du mur, vers la voiture
     if (deepest > 0) {
       chassis.setTranslation({ x: t.x + n.x * deepest, y: t.y + n.y * deepest, z: t.z + n.z * deepest }, true);
     }
@@ -730,7 +776,8 @@ function buildSimulation(track: Track): Simulation {
     // Pivot au choc : seulement si le nez pointait vers le mur
     const f = rotateByQuat(q, 0, 0, 1);
     const into = -dot(f, n);
-    if (into > 0) wallSpin += (outside ? wallSide : -wallSide) * Math.min(4, -vn * T.wallSpin * into);
+    // Sens du pivot : tourner le nez vers la normale du mur
+    if (into > 0) wallSpin += (dot(crossV(f, n), rotateByQuat(q, 0, 1, 0)) >= 0 ? 1 : -1) * Math.min(4, -vn * T.wallSpin * into);
     if (-vn > 3) wallSlide = T.wallSlideTime;
     return true;
   }

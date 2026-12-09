@@ -36,6 +36,8 @@ export const DECOR = {
    * valeur plus claire ici.
    */
   asphalt: 0x6a6872,
+  /** Terre battue des chemins cachés : se fond dans l'herbe sèche. */
+  dirt: 0x9a7b55,
   paint: 0xf3eee5,
 } as const;
 

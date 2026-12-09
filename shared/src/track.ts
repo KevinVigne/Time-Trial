@@ -40,12 +40,187 @@ export interface Sample extends Pose {
   curved: boolean;
 }
 
+/**
+ * Embranchement : une route secondaire qui quitte la piste et la rejoint plus loin (raccourci).
+ * Ses bordures et celles de la piste s'interrompent là où les deux routes se recouvrent : on
+ * passe de l'une à l'autre par une ouverture dans le mur. Toujours entre deux checkpoints.
+ */
+export interface Branch {
+  name: string;
+  /** Ligne centrale ; `s` part de 0 au début de l'embranchement. */
+  samples: Sample[];
+  width: number;
+  /** Revêtement (affichage) : asphalte, ou terre battue pour un chemin discret. */
+  surface: "asphalt" | "dirt";
+  /** Raccourci caché : pas de marquage au sol. */
+  hidden: boolean;
+}
+
+/** Boost sur un embranchement, à la fraction `at` (0 à 1) de sa longueur. */
+export function branchBoost(track: Track, branch: number, at: number, halfLength = 5) {
+  const smp = track.branches[branch].samples;
+  const p = smp[Math.round(at * (smp.length - 1))];
+  track.boostPads.push({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, bank: 0, halfLength, halfWidth: 2.5, s: p.s, lateral: 0, branch });
+}
+
+/** Une route : la piste elle-même ou un embranchement. */
+export interface Road {
+  samples: readonly Sample[];
+  halfWidth: number;
+}
+
+export function roadsOf(track: Track): Road[] {
+  return [
+    { samples: track.samples, halfWidth: track.width / 2 },
+    ...track.branches.map((b) => ({ samples: b.samples, halfWidth: b.width / 2 })),
+  ];
+}
+
+/**
+ * Où est un point par rapport à une route : échantillon le plus proche, écart latéral (le long
+ * de la route en travers, dévers compris), hauteur au-dessus d'elle, et s'il est dans sa
+ * longueur (pas au-delà d'un bout d'embranchement). Recherche limitée à [from, to[ si donnée.
+ */
+export function roadFrame(road: Road, x: number, y: number, z: number, from = 0, to = road.samples.length, loop = false) {
+  const smp = road.samples;
+  const n = smp.length;
+  let best = 0;
+  let bestD = Infinity;
+  for (let k = from; k < to; k++) {
+    const i = loop ? ((k % n) + n) % n : k;
+    if (i < 0 || i >= n) continue;
+    const q = smp[i];
+    const d = (x - q.x) ** 2 + 4 * (y - q.y) ** 2 + (z - q.z) ** 2;
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  const q = smp[best];
+  const l = leftOf(q.yaw);
+  const f = forwardOf(q.yaw);
+  const c = Math.max(0.3, Math.cos(q.bank));
+  const lat = ((x - q.x) * l.x + (z - q.z) * l.z) / c;
+  const along = (x - q.x) * f.x + (z - q.z) * f.z;
+  const h = y - (q.y - lat * Math.sin(q.bank));
+  const inLength = loop || ((best > 0 || along >= -0.5) && (best < n - 1 || along <= 0.5));
+  return { index: best, lat, h, inLength };
+}
+
+/** Le point (au sol) est-il sur une des routes, `except` mise à part ? */
+export function onAnyRoad(roads: readonly Road[], x: number, y: number, z: number, except?: Road) {
+  for (const r of roads) {
+    if (r === except) continue;
+    const f = roadFrame(r, x, y, z, 0, r.samples.length, r === roads[0]);
+    if (f.inLength && Math.abs(f.lat) <= r.halfWidth && Math.abs(f.h) < 3) return true;
+  }
+  return false;
+}
+
+/**
+ * Tronçons de bordure d'une route, côté `side` : indices de début et de fin (inclus) des
+ * suites d'échantillons où la bordure existe, c'est-à-dire où elle ne tombe pas sur une autre
+ * route (ouverture vers un embranchement).
+ */
+export function borderRuns(roads: readonly Road[], road: Road, side: 1 | -1): [number, number][] {
+  const runs: [number, number][] = [];
+  let start = -1;
+  const n = road.samples.length;
+  for (let i = 0; i < n; i++) {
+    const p = lateralPoint(road.samples[i], side * (road.halfWidth + BORDER_WIDTH / 2));
+    const open = onAnyRoad(roads, p.x, p.y, p.z, road);
+    if (!open && start < 0) start = i;
+    if (open && start >= 0) {
+      runs.push([start, i - 1]);
+      start = -1;
+    }
+  }
+  if (start >= 0) runs.push([start, n - 1]);
+  return runs.filter(([a, b]) => b > a);
+}
+
+/**
+ * Embranchement entre deux points de la piste : courbe lisse (Hermite) du point `from` au
+ * point `to`, chacun donné par sa distance sur la piste, un décalage latéral et un angle de
+ * départ ou d'arrivée par rapport à la piste (degrés, > 0 vers la gauche).
+ */
+export function makeBranch(
+  track: Track,
+  from: { s: number; lateral?: number; angle?: number },
+  to: { s: number; lateral?: number; angle?: number },
+  opts: { name: string; width: number; surface?: Branch["surface"]; hidden?: boolean; tension?: number },
+): Branch {
+  const a = track.poseAt(from.s, from.lateral ?? 0);
+  const b = track.poseAt(to.s, to.lateral ?? 0);
+  const ya = a.yaw + ((from.angle ?? 0) * Math.PI) / 180;
+  const yb = b.yaw + ((to.angle ?? 0) * Math.PI) / 180;
+  const chord = Math.hypot(b.x - a.x, b.z - a.z) * (opts.tension ?? 1);
+  const fa = forwardOf(ya);
+  const fb = forwardOf(yb);
+  const at = (u: number) => {
+    const u2 = u * u;
+    const u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1;
+    const h10 = u3 - 2 * u2 + u;
+    const h01 = -2 * u3 + 3 * u2;
+    const h11 = u3 - u2;
+    return {
+      x: h00 * a.x + h10 * fa.x * chord + h01 * b.x + h11 * fb.x * chord,
+      y: a.y + (b.y - a.y) * (3 * u2 - 2 * u3),
+      z: h00 * a.z + h10 * fa.z * chord + h01 * b.z + h11 * fb.z * chord,
+    };
+  };
+  // Courbe très finement découpée, puis rééchantillonnée tous les ~1,5 m
+  const fine: { x: number; y: number; z: number; d: number }[] = [];
+  let d = 0;
+  for (let k = 0; k <= 2000; k++) {
+    const p = at(k / 2000);
+    if (k > 0) d += Math.hypot(p.x - fine[k - 1].x, p.z - fine[k - 1].z);
+    fine.push({ ...p, d });
+  }
+  const count = Math.max(2, Math.ceil(d / 1.5));
+  const samples: Sample[] = [];
+  let j = 0;
+  for (let k = 0; k <= count; k++) {
+    const target = (k / count) * d;
+    while (j < fine.length - 2 && fine[j + 1].d < target) j++;
+    const p0 = fine[j];
+    const p1 = fine[j + 1];
+    const t = (target - p0.d) / Math.max(1e-9, p1.d - p0.d);
+    samples.push({
+      x: p0.x + (p1.x - p0.x) * t,
+      y: p0.y + (p1.y - p0.y) * t,
+      z: p0.z + (p1.z - p0.z) * t,
+      yaw: 0,
+      bank: 0,
+      s: target,
+      curved: false,
+    });
+  }
+  // Cap le long de la courbe ; « virage » là où elle tourne nettement
+  for (let k = 0; k < samples.length; k++) {
+    const p = samples[Math.max(0, k - 1)];
+    const q = samples[Math.min(samples.length - 1, k + 1)];
+    samples[k].yaw = Math.atan2(q.x - p.x, q.z - p.z);
+  }
+  samples[0].yaw = ya;
+  samples[samples.length - 1].yaw = yb;
+  for (let k = 1; k < samples.length; k++) {
+    let dy = samples[k].yaw - samples[k - 1].yaw;
+    dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    samples[k].curved = Math.abs(dy) / 1.5 > (0.4 * Math.PI) / 180;
+  }
+  return { name: opts.name, samples, width: opts.width, surface: opts.surface ?? "asphalt", hidden: opts.hidden ?? false };
+}
+
 export interface BoostPad extends Pose {
   halfLength: number;
   halfWidth: number;
   /** Position le long de la piste et décalage latéral : le rendu épouse pente et dévers. */
   s: number;
   lateral: number;
+  /** Sur un embranchement (indice dans `branches`) : `s` est alors compté sur celui-ci. */
+  branch?: number;
 }
 
 /**
@@ -78,6 +253,8 @@ export interface Track {
   samples: Sample[];
   /** Bordures des deux côtés (false : terrain dégagé, pour les mesures et les tests). */
   bordered: boolean;
+  /** Embranchements (raccourcis) : routes qui quittent la piste et la rejoignent plus loin. */
+  branches: Branch[];
   boostPads: BoostPad[];
   obstacles: Obstacle[];
   /** Ligne de départ et d'arrivée : le tour commence et finit ici. */
@@ -335,6 +512,7 @@ export function buildTrack(
     length,
     samples,
     bordered: true,
+    branches: [],
     boostPads: [],
     obstacles: [],
     finishLine,
@@ -433,6 +611,25 @@ export function createTestTrack(): Track {
   cratePyramid(H + sweeperEnd + 45, -4);
   block(H + sweeperEnd + 80, 4.5);
   boost(H + chicaneEnd + 20, 3);
+
+  // --- Raccourcis (chacun entre deux checkpoints) ---
+  // Visible : une allée droite et étroite (8 m) qui file tout droit à travers la chicane de la
+  // moitié 1, quand la piste part en S sur la droite.
+  track.branches.push(
+    makeBranch(track, { s: chicaneStart - 10 }, { s: chicaneEnd + 10 }, { name: "Allée de la chicane", width: 8 }),
+  );
+  // Caché : une voie de terre (6 m), sans marquage, derrière le mur extérieur de la ligne
+  // droite du slalom (moitié 2). On y entre par une ouverture dans le mur juste après le
+  // départ de la moitié, on file derrière le mur sur trois boosts, et on ressort plus loin.
+  track.branches.push(
+    makeBranch(
+      track,
+      { s: H + 30, lateral: -7, angle: -13 },
+      { s: H + 250, lateral: -7, angle: 13 },
+      { name: "Voie cachée", width: 6, surface: "dirt", hidden: true, tension: 0.6 },
+    ),
+  );
+  for (const at of [0.25, 0.5, 0.75]) branchBoost(track, 1, at, 8);
 
   return track;
 }

@@ -66,6 +66,8 @@ export function autopilot(track: Track, targetSpeed = 120) {
 
 export interface LapOptions {
   slug?: string;
+  /** Tracé que suit le pilote (par défaut la piste ; voir trackVia pour un raccourci). */
+  path?: Track;
   targetSpeed?: number;
   /** Prépare le monde avant le tour (tentative ratée suivie d'un reset…). */
   before?: (phys: Physics) => void;
@@ -80,7 +82,7 @@ export async function playLap(track: Track, opts: LapOptions = {}) {
     opts.before?.(phys);
     const timer = new RunTimer(track);
     const rec = new ReplayRecorder();
-    const pilot = autopilot(track, opts.targetSpeed);
+    const pilot = autopilot(opts.path ?? track, opts.targetSpeed);
     for (let i = 0; i < (opts.idleFrames ?? 0); i++) stepRun(phys, timer, { throttle: 0, brake: 0, steer: 0 });
     for (let i = 0; i < 60 * 120 && timer.state.phase !== "finished"; i++) {
       const cmd = quantizeInput(pilot(phys));
@@ -92,4 +94,51 @@ export async function playLap(track: Track, opts: LapOptions = {}) {
   } finally {
     phys.dispose();
   }
+}
+
+/**
+ * Tracé « par un raccourci », pour le pilote automatique : la piste jusqu'à l'embranchement,
+ * l'embranchement, puis la suite de la piste. Seuls `samples` et `poseAt` servent au pilote.
+ */
+export function trackVia(track: Track, branchIndex: number): Track {
+  const branch = track.branches[branchIndex];
+  const nearestS = (p: { x: number; z: number }) => {
+    let best = 0;
+    let bestD = Infinity;
+    for (const smp of track.samples) {
+      const d = (smp.x - p.x) ** 2 + (smp.z - p.z) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = smp.s;
+      }
+    }
+    return best;
+  };
+  const sFrom = nearestS(branch.samples[0]);
+  const sTo = nearestS(branch.samples[branch.samples.length - 1]);
+  const bLen = branch.samples[branch.samples.length - 1].s;
+  const shift = sFrom + bLen - sTo;
+  const samples = [
+    ...track.samples.filter((p) => p.s < sFrom),
+    ...branch.samples.map((p) => ({ ...p, s: p.s + sFrom })),
+    ...track.samples.filter((p) => p.s > sTo).map((p) => ({ ...p, s: p.s + shift })),
+  ];
+  const length = track.length + shift;
+  const poseAt = (s: number) => {
+    const t = ((s % length) + length) % length;
+    let lo = 0;
+    let hi = samples.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (samples[mid].s <= t) lo = mid;
+      else hi = mid;
+    }
+    const a = samples[lo];
+    const b = samples[hi];
+    const u = Math.max(0, Math.min(1, (t - a.s) / Math.max(1e-6, b.s - a.s)));
+    let dy = b.yaw - a.yaw;
+    dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, z: a.z + (b.z - a.z) * u, yaw: a.yaw + dy * u, bank: a.bank };
+  };
+  return { ...track, samples, length, poseAt };
 }

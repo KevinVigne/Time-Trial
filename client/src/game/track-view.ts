@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { Physics } from "@time-trial/shared/physics";
 import { GROUND_UNDER_ELEVATED } from "@time-trial/shared/physics";
 import type { Gate, Obstacle, Sample, Track } from "@time-trial/shared/track";
-import { BORDER_PROFILE, BORDER_WIDTH, lateralPoint, ribbon, roadNormal } from "@time-trial/shared/track";
+import { BORDER_PROFILE, BORDER_WIDTH, borderRuns, lateralPoint, ribbon, roadNormal, roadsOf } from "@time-trial/shared/track";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { DECOR, GAME, LIGHT } from "./art";
 
@@ -177,6 +177,23 @@ export class TrackView {
     );
     this.group.add(dash);
 
+    // Embranchements (raccourcis) : asphalte avec marquage, ou terre battue sans marquage pour
+    // les chemins cachés ; juste sous la piste, qui recouvre les jonctions.
+    for (const b of track.branches) {
+      const bhw = b.width / 2;
+      const mesh = new THREE.Mesh(
+        strip(b.samples, bhw, -bhw, 0.025),
+        new THREE.MeshStandardMaterial({ color: b.surface === "dirt" ? DECOR.dirt : DECOR.asphalt, roughness: 1 }),
+      );
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+      if (!b.hidden) {
+        for (const side of [1, -1]) {
+          this.group.add(new THREE.Mesh(strip(b.samples, side * (bhw - 0.3), side * (bhw - 0.5), 0.035), lineMat));
+        }
+      }
+    }
+
     // Couleurs des bordures (rouge/crème par blocs dans les virages)
     const red = new THREE.Color(GAME.kerbRed);
     const white = new THREE.Color(GAME.kerbCream);
@@ -205,23 +222,30 @@ export class TrackView {
     // arrondi, flanc). Rouge/crème par blocs dans les virages, béton crème en ligne droite.
     const borderMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
     const concrete = new THREE.Color(DECOR.concrete);
-    for (const side of [1, -1] as const) {
-      const { vertices, indices } = ribbon(samples, BORDER_PROFILE, side, hw);
-      const m = BORDER_PROFILE.length;
-      const colors: number[] = [];
-      for (const p of samples) {
-        const c = p.curved ? (Math.floor(p.s / KERB_BLOCK) % 2 === 0 ? red : white) : concrete;
-        for (let k = 0; k < m; k++) colors.push(c.r, c.g, c.b);
+    // Interrompues là où un embranchement s'ouvre (borderRuns)
+    const roads = roadsOf(track);
+    for (const road of roads) {
+      for (const side of [1, -1] as const) {
+        for (const [a, b] of borderRuns(roads, road, side)) {
+          const run = road.samples.slice(a, b + 1);
+          const { vertices, indices } = ribbon(run, BORDER_PROFILE, side, road.halfWidth);
+          const m = BORDER_PROFILE.length;
+          const colors: number[] = [];
+          for (const p of run) {
+            const c = p.curved ? (Math.floor(p.s / KERB_BLOCK) % 2 === 0 ? red : white) : concrete;
+            for (let k = 0; k < m; k++) colors.push(c.r, c.g, c.b);
+          }
+          let geo = new THREE.BufferGeometry();
+          geo.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+          geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+          geo.setIndex(indices);
+          geo = toCreasedNormals(geo, Math.PI / 5); // arêtes du profil nettes, courbe de la piste lisse
+          const border = new THREE.Mesh(geo, borderMat);
+          border.castShadow = true;
+          border.receiveShadow = true;
+          this.group.add(border);
+        }
       }
-      let geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
-      geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-      geo.setIndex(indices);
-      geo = toCreasedNormals(geo, Math.PI / 5); // arêtes du profil nettes, courbe de la piste lisse
-      const border = new THREE.Mesh(geo, borderMat);
-      border.castShadow = true;
-      border.receiveShadow = true;
-      this.group.add(border);
     }
 
     // Parties surélevées : tablier sous la route et piliers jusqu'au sol
@@ -245,8 +269,12 @@ export class TrackView {
     const boostMat = new THREE.MeshBasicMaterial({ map: this.boostTexture, toneMapped: false });
     for (const p of track.boostPads) {
       this.boostTexture.repeat.set(1, p.halfLength / p.halfWidth);
-      const pad = new THREE.Mesh(surfacePatch(track, p.s, p.halfLength, p.lateral, p.halfWidth, 0.06), boostMat);
-      this.group.add(pad);
+      // Sur un embranchement (plat) : un simple rectangle posé au sol, dans l'axe
+      const geo =
+        p.branch === undefined
+          ? surfacePatch(track, p.s, p.halfLength, p.lateral, p.halfWidth, 0.06)
+          : new THREE.PlaneGeometry(p.halfWidth * 2, p.halfLength * 2).rotateX(-Math.PI / 2).rotateY(p.yaw + Math.PI).translate(p.x, p.y + 0.05, p.z);
+      this.group.add(new THREE.Mesh(geo, boostMat));
     }
 
     // Obstacles

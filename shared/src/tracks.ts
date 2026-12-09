@@ -16,7 +16,7 @@ export const TRACKS: Record<string, TrackInfo> = {
   "first-steps": {
     slug: "first-steps",
     name: "First Steps",
-    description: "Plat et rapide : longues lignes droites, chicane et épingle à drifter.",
+    description: "Plat et rapide : longues lignes droites, chicane, épingle à drifter et raccourcis à trouver.",
     create: createTestTrack,
   },
   "col-des-lacets": {

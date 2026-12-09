@@ -55,7 +55,8 @@ export interface Relief {
 }
 
 export function createRelief(track: Track): Relief {
-  const pts = track.samples;
+  // Toutes les routes, raccourcis compris : le décor reste plat et dégagé autour d'elles
+  const pts = [...track.samples, ...track.branches.flatMap((b) => b.samples)];
   let minX = Infinity;
   let maxX = -Infinity;
   let minZ = Infinity;
@@ -230,6 +231,9 @@ function placeRocks(track: Track, relief: Relief): RockPlacement[] {
     const ry = random() * Math.PI * 2;
     const rz = random() * 0.5;
     const y = relief.height(x, z) + size * 0.15;
+    // Jamais sur une route (un raccourci peut passer par là) ; tirages faits quand même, pour
+    // que le reste du décor ne bouge pas
+    if (relief.distance(x, z) < 9 + size) return;
     out.push({ x, y, z, sx: size * (1 + random() * 0.6), sy: size, sz: size * (1 + random() * 0.4), rx, ry, rz });
   };
 
